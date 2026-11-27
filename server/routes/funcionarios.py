@@ -240,7 +240,6 @@ def sincronizar_funcionario_relogio(
                     rfid=funcionario.rfid,
                     bars=funcionario.bars,
                     admin=funcionario.administrador,
-                    templates=biometrias,
                     mode=mode
                 )
                 mensagem = (

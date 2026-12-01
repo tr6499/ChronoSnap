@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## 1.0.16 — 01/12/2026
+
+### Corrigido
+
+- Indicador de operações em andamento também acompanha requisições
+  XMLHttpRequest, usadas em algumas operações com relógios.
+- Atualizado o endereço da folha de estilos para evitar que o navegador mantenha
+  em cache a versão sem o visual do indicador.
+
 ## 1.0.15 — 01/12/2026
 
 ### Melhorado

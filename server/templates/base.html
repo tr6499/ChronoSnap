@@ -474,7 +474,7 @@
 
     </style>
 
-    <link rel="stylesheet" href="/static/css.css?v=20261105-employee-info-text">
+    <link rel="stylesheet" href="/static/css.css?v=20261201-task-progress">
 
     {% block head %}
     {% endblock %}
@@ -841,6 +841,11 @@
     let timerOcultar = null;
     let enviosFormularioNavegando = 0;
 
+    function deveMonitorarRequisicao(metodo, url) {
+        return !["HEAD", "OPTIONS"].includes(String(metodo).toUpperCase()) &&
+            !String(url).includes("/api/dashboard/status");
+    }
+
     function atualizarAviso() {
         titulo.textContent = tarefasAtivas > 1
             ? `Executando ${tarefasAtivas} tarefas...`
@@ -890,10 +895,7 @@
             ""
         );
 
-        if (
-            ["HEAD", "OPTIONS"].includes(metodo) ||
-            url.includes("/api/dashboard/status")
-        ) {
+        if (!deveMonitorarRequisicao(metodo, url)) {
             return fetchOriginal.apply(this, arguments);
         }
 
@@ -902,6 +904,48 @@
             return fetchOriginal.apply(this, arguments).finally(concluirTarefa);
         } catch (erro) {
             concluirTarefa();
+            throw erro;
+        }
+    };
+
+    const xhrMetadados = new WeakMap();
+    const xhrTarefasAtivas = new WeakMap();
+    const xhrOpenOriginal = XMLHttpRequest.prototype.open;
+    const xhrSendOriginal = XMLHttpRequest.prototype.send;
+
+    XMLHttpRequest.prototype.open = function(metodo, url) {
+        xhrMetadados.set(this, {
+            metodo: String(metodo).toUpperCase(),
+            url: String(url)
+        });
+        return xhrOpenOriginal.apply(this, arguments);
+    };
+
+    XMLHttpRequest.prototype.send = function() {
+        const metadados = xhrMetadados.get(this);
+        if (
+            !metadados ||
+            !deveMonitorarRequisicao(metadados.metodo, metadados.url) ||
+            xhrTarefasAtivas.has(this)
+        ) {
+            return xhrSendOriginal.apply(this, arguments);
+        }
+
+        const xhr = this;
+        const concluirXhr = () => {
+            if (!xhrTarefasAtivas.has(xhr)) return;
+            xhrTarefasAtivas.delete(xhr);
+            xhr.removeEventListener("loadend", concluirXhr);
+            concluirTarefa();
+        };
+
+        xhrTarefasAtivas.set(xhr, concluirXhr);
+        xhr.addEventListener("loadend", concluirXhr);
+        iniciarTarefa();
+        try {
+            return xhrSendOriginal.apply(this, arguments);
+        } catch (erro) {
+            concluirXhr();
             throw erro;
         }
     };

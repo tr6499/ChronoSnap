@@ -345,8 +345,9 @@ textarea {
 
 #taskProgressToast {
     position: fixed;
-    right: 24px;
-    bottom: 24px;
+    top: 24px;
+    left: 50%;
+    right: auto;
     z-index: 3000;
     display: flex;
     align-items: center;
@@ -360,7 +361,7 @@ textarea {
     color: #102a43;
     box-shadow: 0 12px 32px rgba(16, 42, 67, 0.2);
     opacity: 0;
-    transform: translateY(10px) scale(0.98);
+    transform: translate(-50%, -10px) scale(0.98);
     visibility: hidden;
     pointer-events: none;
     transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s ease;
@@ -368,7 +369,7 @@ textarea {
 
 #taskProgressToast.is-visible {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate(-50%, 0) scale(1);
     visibility: visible;
 }
 
@@ -408,8 +409,7 @@ textarea {
 
 @media (max-width: 480px) {
     #taskProgressToast {
-        right: 12px;
-        bottom: 12px;
+        top: 12px;
     }
 }
 

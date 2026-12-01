@@ -63,6 +63,12 @@ Editar Funcionário
         color: #1f2937;
     }
 
+    .funcionario-selecionar-todas {
+        width: fit-content;
+        justify-content: flex-start;
+        max-width: 100%;
+    }
+
 </style>
 
 <h1 class="page-title">
@@ -237,6 +243,19 @@ Editar Funcionário
             Empresas marcadas mantêm o funcionário no relógio; ao marcar uma nova empresa, ele é cadastrado ou atualizado nela. Desmarcar uma empresa remove o funcionário apenas daquele relógio.
         </p>
 
+        {% if lojas %}
+        <label class="biometria-option funcionario-selecionar-todas">
+            <span>Adicionar todas as empresas</span>
+            <input
+                type="checkbox"
+                id="selecionar-todas-lojas-edicao"
+                role="switch"
+                {% if todas_lojas_selecionadas %}checked{% endif %}
+            >
+            <span class="biometria-switch" aria-hidden="true"></span>
+        </label>
+        {% endif %}
+
         <div class="grid grid-3">
 
             {% for loja in lojas %}
@@ -299,5 +318,31 @@ Editar Funcionário
     </form>
 
 </div>
+
+<script>
+const selecionarTodasLojasEdicao = document.getElementById(
+    'selecionar-todas-lojas-edicao'
+);
+const caixasLojasEdicao = Array.from(
+    document.querySelectorAll('input[name="lojas"]')
+);
+
+if (selecionarTodasLojasEdicao) {
+    selecionarTodasLojasEdicao.addEventListener('change', () => {
+        caixasLojasEdicao.forEach(checkbox => {
+            checkbox.checked = selecionarTodasLojasEdicao.checked;
+        });
+    });
+
+    caixasLojasEdicao.forEach(checkbox => {
+        checkbox.addEventListener('change', () => {
+            selecionarTodasLojasEdicao.checked = (
+                caixasLojasEdicao.length > 0
+                && caixasLojasEdicao.every(loja => loja.checked)
+            );
+        });
+    });
+}
+</script>
 
 {% endblock %}

@@ -20,7 +20,9 @@ from services.atualizacoes import (
     salvar_modo_atualizacao,
 )
 from services.espelho import EspelhoAFD
+from services.idclass import IDClass
 from routes.afd import _omitir_loja_sem_resultados
+from routes.funcionarios import _normalizar_cpf_relogio
 
 
 class AuditoriaHorarioTests(unittest.TestCase):
@@ -61,6 +63,27 @@ class AuditoriaHorarioTests(unittest.TestCase):
 
 
 class EspelhoFuncionariosComMarcacoesTests(unittest.TestCase):
+    def test_remove_zero_de_preenchimento_do_cpf_671_preservando_zero_real(self):
+        data_hora = "2026-11-03T08:00:00-0300"
+        cpf = "01234567890"
+        identificador_afd = "0" + cpf
+        registros = [
+            f"0000000015{data_hora}0{identificador_afd}Daniel Luiz Ribeiro",
+            f"0000000033{data_hora}{identificador_afd}",
+        ]
+
+        resultado = EspelhoAFD(layout=671).processar(
+            "\r\n".join(registros),
+            layout=671,
+            data_inicial="2026-11-03",
+            data_final="2026-11-03",
+        )
+
+        funcionario = resultado["funcionarios"][0]
+        self.assertEqual(funcionario["cpf"], cpf)
+        self.assertEqual(funcionario["identificador"], cpf)
+        self.assertEqual(len(funcionario["marcacoes"]), 1)
+
     def test_omite_funcionario_sem_marcacoes_no_periodo(self):
         data_hora = "2026-11-03T08:00:00-0300"
         funcionario_com_marcacao = "000000000001"
@@ -80,7 +103,7 @@ class EspelhoFuncionariosComMarcacoesTests(unittest.TestCase):
 
         self.assertEqual(
             [funcionario["identificador"] for funcionario in resultado["funcionarios"]],
-            [funcionario_com_marcacao],
+            [funcionario_com_marcacao[1:]],
         )
 
     def test_omite_loja_sem_resultados_ao_consultar_todas(self):
@@ -121,19 +144,65 @@ class EspelhoFuncionariosComMarcacoesTests(unittest.TestCase):
 
 
 class AtualizacaoTests(unittest.TestCase):
+    def test_normaliza_cpf_numerico_do_relogio_com_zero_a_esquerda(self):
+        self.assertEqual(
+            _normalizar_cpf_relogio(1234567890),
+            "01234567890",
+        )
+        self.assertEqual(
+            _normalizar_cpf_relogio("01234567890"),
+            "01234567890",
+        )
+
+    def test_encontra_usuario_com_matricula_com_zero_a_esquerda(self):
+        equipamento = IDClass("127.0.0.1")
+        usuario = {"registration": 123}
+
+        with patch.object(
+            equipamento,
+            "load_all_users",
+            return_value=[usuario],
+        ):
+            encontrado = equipamento.get_user_by_registration("00123")
+
+        self.assertIs(encontrado, usuario)
+
+    def test_sincronizar_usuario_nao_reenvia_templates_a_usuario_existente(self):
+        equipamento = IDClass("127.0.0.1")
+
+        with patch.object(
+            equipamento,
+            "get_user_by_registration",
+            return_value={"registration": 123},
+        ), patch.object(
+            equipamento,
+            "update_users",
+            return_value={"success": True},
+        ) as atualizar:
+            equipamento.sincronizar_usuario(
+                nome="Daniel Luiz Ribeiro",
+                matricula="123",
+                cpf="12345678901",
+                templates=[{"finger_id": 0}],
+                mode=671,
+            )
+
+        usuario = atualizar.call_args.kwargs["users"][0]
+        self.assertNotIn("templates", usuario)
+
     def test_detecta_release_e_asset_windows(self):
         release = {
-            "tag_name": "chronosnap-v1.0.12",
-            "name": "ChronoSnap 1.0.12",
+            "tag_name": "chronosnap-v1.0.15",
+            "name": "ChronoSnap 1.0.15",
             "body": "Correções e melhorias",
-            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.12",
+            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.15",
             "published_at": "2026-11-05T12:00:00Z",
             "assets": [
                 {
-                    "name": "ChronoSnap-Setup-1.0.12.exe",
+                    "name": "ChronoSnap-Setup-1.0.15.exe",
                     "browser_download_url": (
                         "https://github.com/tr6499/ChronoSnap/releases/download/"
-                        "1.0.12/ChronoSnap-Setup-1.0.12.exe"
+                        "1.0.15/ChronoSnap-Setup-1.0.15.exe"
                     ),
                     "digest": "sha256:" + ("a" * 64),
                     "size": 20,
@@ -151,7 +220,7 @@ class AtualizacaoTests(unittest.TestCase):
         self.assertEqual(contexto.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(contexto.check_hostname)
         self.assertTrue(resultado["atualizacao_disponivel"])
-        self.assertEqual(resultado["versao_disponivel"], "1.0.12")
+        self.assertEqual(resultado["versao_disponivel"], "1.0.15")
         self.assertIsNotNone(resultado["instalador"])
 
     def test_baixa_instalador_e_valida_sha256(self):
@@ -160,7 +229,7 @@ class AtualizacaoTests(unittest.TestCase):
             "instalador": {
                 "url": (
                     "https://github.com/tr6499/ChronoSnap/releases/download/"
-                    "1.0.12/ChronoSnap-Setup-1.0.12.exe"
+                    "1.0.15/ChronoSnap-Setup-1.0.15.exe"
                 ),
                 "sha256": hashlib.sha256(conteudo).hexdigest(),
             }

@@ -643,6 +643,9 @@ class EspelhoAFD:
             identificador = texto[
                 35:47
             ].strip()
+            identificador = self._normalizar_identificador_671(
+                identificador
+            )
 
             # ----------------------------------------------------
             # Nome ocupa o restante do registro.
@@ -847,6 +850,9 @@ class EspelhoAFD:
             identificador = texto[
                 34:46
             ].strip()
+            identificador = self._normalizar_identificador_671(
+                identificador
+            )
 
             crc = ""
 
@@ -909,6 +915,12 @@ class EspelhoAFD:
         except Exception:
 
             return None
+
+    @staticmethod
+    def _normalizar_identificador_671(identificador):
+        if len(identificador) == 12 and identificador.startswith("0"):
+            return identificador[1:]
+        return identificador
 
     # ============================================================
     # MARCAÇÃO LEGADO

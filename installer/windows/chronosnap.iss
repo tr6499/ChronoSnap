@@ -1,6 +1,6 @@
 ; Instalador Windows do ChronoSnap (Inno Setup 6)
 #ifndef AppVersion
-  #define AppVersion "1.0.11"
+  #define AppVersion "1.0.14"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\build\work\stage"

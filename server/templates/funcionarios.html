@@ -40,6 +40,10 @@ Funcionários
         font-weight: bold;
     }
 
+    .funcionarios-empty-state {
+        font-size: 13px;
+    }
+
 </style>
 
 {% endblock %}
@@ -404,8 +408,10 @@ Funcionários
 {% else %}
 
 <div class="card">
-    Selecione uma empresa ou escolha <strong>Todas as empresas</strong> e clique em
-    <strong>Consultar</strong> para carregar a lista.
+    <p class="funcionarios-empty-state">
+        Selecione uma empresa ou escolha <strong>Todas as empresas</strong> e clique em
+        <strong>Consultar</strong> para carregar a lista.
+    </p>
 </div>
 
 {% endif %}

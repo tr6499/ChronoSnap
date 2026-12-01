@@ -1,5 +1,19 @@
 # Histórico de versões
 
+## 1.0.14 — 01/12/2026
+
+### Adicionado
+
+- Opção para selecionar ou desmarcar todas as empresas ao editar um funcionário.
+
+### Corrigido
+
+- Edição de funcionário deixa de reenviar biometrias já existentes aos relógios.
+- Matrículas com zeros à esquerda são reconhecidas ao sincronizar funcionários,
+  evitando duplicar o cadastro e as biometrias.
+- CPFs iniciados em zero preservados ao sincronizar com relógios Portaria 671 e
+  exibidos sem o zero de preenchimento no espelho de ponto.
+
 ## 1.0.11 — 05/11/2026
 
 ### Adicionado

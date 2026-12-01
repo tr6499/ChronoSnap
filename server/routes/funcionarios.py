@@ -131,6 +131,17 @@ def _inteiro_opcional(valor, nome):
             detail=f"{nome} deve conter apenas números."
         ) from erro
 
+
+def _normalizar_cpf_relogio(cpf):
+    digitos = "".join(
+        caractere for caractere in str(cpf)
+        if caractere.isdigit()
+    )
+    if not digitos or len(digitos) > 11:
+        return digitos
+    return digitos.zfill(11)
+
+
 # ============================================================
 # SINCRONIZA FUNCIONÁRIO COM UM RELÓGIO
 # ============================================================
@@ -201,7 +212,9 @@ def sincronizar_funcionario_relogio(
             )
             if identificador_relogio is not None:
                 if identificador_chave == "cpf":
-                    funcionario.cpf = str(identificador_relogio)
+                    funcionario.cpf = _normalizar_cpf_relogio(
+                        identificador_relogio
+                    )
                 else:
                     funcionario.pis = str(identificador_relogio)
 
@@ -728,6 +741,10 @@ async def editar_funcionario(
             relacionamento.loja_id
             for relacionamento in relacionamentos
         }
+        todas_lojas_selecionadas = bool(lojas) and all(
+            loja.id in lojas_selecionadas
+            for loja in lojas
+        )
 
         return templates.TemplateResponse(
             request=request,
@@ -736,7 +753,9 @@ async def editar_funcionario(
                 "funcionario": funcionario,
                 "lojas": lojas,
                 "lojas_selecionadas":
-                    lojas_selecionadas
+                    lojas_selecionadas,
+                "todas_lojas_selecionadas":
+                    todas_lojas_selecionadas
             }
         )
 
@@ -1972,7 +1991,9 @@ async def atualizar_funcionario_relogios(
                     )
                     if identificador_relogio is not None:
                         if identificador_chave == "cpf":
-                            funcionario.cpf = str(identificador_relogio)
+                            funcionario.cpf = _normalizar_cpf_relogio(
+                                identificador_relogio
+                            )
                         else:
                             funcionario.pis = str(identificador_relogio)
 
@@ -2008,11 +2029,6 @@ async def atualizar_funcionario_relogios(
                     rfid=funcionario.rfid,
                     bars=funcionario.bars,
                     admin=funcionario.administrador,
-                    templates=(
-                        json.loads(funcionario.biometrias)
-                        if funcionario.biometrias
-                        else None
-                    ),
                     mode=mode
                 )
 

@@ -71,12 +71,33 @@ class UsersMixin:
         mode=671
     ):
 
-        registration = str(registration)
+        registration = str(registration).strip()
+
+        try:
+            registration_numerica = int(registration)
+        except ValueError:
+            registration_numerica = None
 
         for usuario in self.load_all_users(mode=mode):
 
-            if str(usuario.get("registration")) == registration:
+            registration_usuario = str(
+                usuario.get("registration", "")
+            ).strip()
+
+            if registration_usuario == registration:
                 return usuario
+
+            if registration_numerica is not None:
+                try:
+                    mesma_matricula = (
+                        int(registration_usuario)
+                        == registration_numerica
+                    )
+                except ValueError:
+                    mesma_matricula = False
+
+                if mesma_matricula:
+                    return usuario
 
         return None
 
@@ -313,7 +334,6 @@ class UsersMixin:
         rfid=None,
         bars=None,
         admin=False,
-        templates=None,
         mode=671
     ):
 
@@ -322,9 +342,6 @@ class UsersMixin:
             "registration": int(str(matricula).strip()),
             "admin": admin
         }
-
-        if templates:
-            usuario["templates"] = templates
 
         if senha:
             usuario["password"] = senha
@@ -433,7 +450,6 @@ class UsersMixin:
                 rfid=rfid,
                 bars=bars,
                 admin=admin,
-                templates=templates,
                 mode=mode
             )
 

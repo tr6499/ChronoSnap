@@ -331,20 +331,6 @@ textarea {
     color: #b4232d !important;
 }
 
-.main button:not(.auto-dia):not(.tab-btn).button-success,
-.main a.button.button-success {
-    border-color: #006fff !important;
-    background: #006fff !important;
-    color: #ffffff !important;
-}
-
-.main button:not(.auto-dia):not(.tab-btn).button-success:hover:not(:disabled),
-.main a.button.button-success:hover {
-    border-color: #0056cc !important;
-    background: #0056cc !important;
-    color: #ffffff !important;
-}
-
 .main #btnDownload {
     border-color: #006fff !important;
     background: transparent !important;
@@ -355,6 +341,86 @@ textarea {
     border-color: #006fff !important;
     background: #f4f8ff !important;
     color: #0056cc !important;
+}
+
+#taskProgressToast {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 3000;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 340px;
+    max-width: calc(100vw - 32px);
+    padding: 14px 16px;
+    border: 1px solid #c9d9e8;
+    border-radius: 14px;
+    background: #ffffff;
+    color: #102a43;
+    box-shadow: 0 12px 32px rgba(16, 42, 67, 0.2);
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s ease;
+}
+
+#taskProgressToast.is-visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    visibility: visible;
+}
+
+.task-progress-spinner {
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    border: 2px solid #d8e6f4;
+    border-top-color: #006fff;
+    border-radius: 50%;
+    animation: task-progress-spin 0.8s linear infinite;
+}
+
+.task-progress-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.task-progress-title {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.task-progress-description {
+    color: #526b7f;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+@keyframes task-progress-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (max-width: 480px) {
+    #taskProgressToast {
+        right: 12px;
+        bottom: 12px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #taskProgressToast {
+        transition: none;
+    }
+
+    .task-progress-spinner {
+        animation: none;
+    }
 }
 
 .main input[type="checkbox"],

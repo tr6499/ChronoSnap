@@ -63,6 +63,27 @@ class AuditoriaHorarioTests(unittest.TestCase):
 
 
 class EspelhoFuncionariosComMarcacoesTests(unittest.TestCase):
+    def test_omite_marcacao_repetida_com_crc_diferente_sem_omitir_nsr_distinto(self):
+        data_hora = "2026-11-30T07:18:00-0300"
+        identificador = "006445230695"
+        primeira = f"0002987563{data_hora}{identificador}"
+        repetida = f"{primeira}ABCD"
+        outra_marcacao = f"0002988203{data_hora}{identificador}EFGH"
+
+        resultado = EspelhoAFD(layout=671).processar(
+            "\r\n".join([primeira, repetida, outra_marcacao]),
+            layout=671,
+            data_inicial="2026-11-30",
+            data_final="2026-11-30",
+        )
+
+        funcionario = resultado["funcionarios"][0]
+        self.assertEqual(len(funcionario["marcacoes"]), 2)
+        self.assertEqual(
+            [marcacao["nsr"] for marcacao in funcionario["marcacoes"]],
+            ["000298756", "000298820"],
+        )
+
     def test_remove_zero_de_preenchimento_do_cpf_671_preservando_zero_real(self):
         data_hora = "2026-11-03T08:00:00-0300"
         cpf = "01234567890"
@@ -192,17 +213,17 @@ class AtualizacaoTests(unittest.TestCase):
 
     def test_detecta_release_e_asset_windows(self):
         release = {
-            "tag_name": "chronosnap-v1.0.15",
-            "name": "ChronoSnap 1.0.15",
+            "tag_name": "chronosnap-v1.0.16",
+            "name": "ChronoSnap 1.0.16",
             "body": "Correções e melhorias",
-            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.15",
+            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.16",
             "published_at": "2026-11-05T12:00:00Z",
             "assets": [
                 {
-                    "name": "ChronoSnap-Setup-1.0.15.exe",
+                    "name": "ChronoSnap-Setup-1.0.16.exe",
                     "browser_download_url": (
                         "https://github.com/tr6499/ChronoSnap/releases/download/"
-                        "1.0.15/ChronoSnap-Setup-1.0.15.exe"
+                        "1.0.16/ChronoSnap-Setup-1.0.16.exe"
                     ),
                     "digest": "sha256:" + ("a" * 64),
                     "size": 20,
@@ -220,7 +241,7 @@ class AtualizacaoTests(unittest.TestCase):
         self.assertEqual(contexto.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(contexto.check_hostname)
         self.assertTrue(resultado["atualizacao_disponivel"])
-        self.assertEqual(resultado["versao_disponivel"], "1.0.15")
+        self.assertEqual(resultado["versao_disponivel"], "1.0.16")
         self.assertIsNotNone(resultado["instalador"])
 
     def test_baixa_instalador_e_valida_sha256(self):
@@ -229,7 +250,7 @@ class AtualizacaoTests(unittest.TestCase):
             "instalador": {
                 "url": (
                     "https://github.com/tr6499/ChronoSnap/releases/download/"
-                    "1.0.15/ChronoSnap-Setup-1.0.15.exe"
+                    "1.0.16/ChronoSnap-Setup-1.0.16.exe"
                 ),
                 "sha256": hashlib.sha256(conteudo).hexdigest(),
             }

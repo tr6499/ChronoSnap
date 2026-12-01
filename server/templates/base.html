@@ -291,10 +291,6 @@
             background: #c62828;
         }
 
-        .button-success {
-            background: #198754;
-        }
-
         /* =====================================================
            TABELAS
            ===================================================== */
@@ -777,6 +773,19 @@
 
 </div>
 
+<div
+    id="taskProgressToast"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+    aria-hidden="true"
+>
+    <span class="task-progress-spinner" aria-hidden="true"></span>
+    <span class="task-progress-copy">
+        <strong class="task-progress-title">Executando...</strong>
+        <span class="task-progress-description">Aguarde a conclusão antes de sair desta tela.</span>
+    </span>
+</div>
 
 {% block scripts %}
 <script>
@@ -819,6 +828,107 @@
     });
 </script>
 {% endblock %}
+
+<script>
+(() => {
+    const aviso = document.getElementById("taskProgressToast");
+    const titulo = aviso?.querySelector(".task-progress-title");
+    const descricao = aviso?.querySelector(".task-progress-description");
+    if (!aviso || !titulo || !descricao) return;
+
+    let tarefasAtivas = 0;
+    let timerExibir = null;
+    let timerOcultar = null;
+    let enviosFormularioNavegando = 0;
+
+    function atualizarAviso() {
+        titulo.textContent = tarefasAtivas > 1
+            ? `Executando ${tarefasAtivas} tarefas...`
+            : "Executando...";
+        descricao.textContent = tarefasAtivas > 1
+            ? "Há tarefas em andamento. Aguarde a conclusão antes de sair desta tela."
+            : "Aguarde a conclusão antes de sair desta tela.";
+        aviso.classList.add("is-visible");
+        aviso.setAttribute("aria-hidden", "false");
+    }
+
+    function iniciarTarefa() {
+        tarefasAtivas += 1;
+        window.clearTimeout(timerOcultar);
+
+        if (tarefasAtivas === 1) {
+            timerExibir = window.setTimeout(atualizarAviso, 400);
+        } else if (aviso.classList.contains("is-visible")) {
+            atualizarAviso();
+        }
+    }
+
+    function concluirTarefa() {
+        tarefasAtivas = Math.max(0, tarefasAtivas - 1);
+        if (tarefasAtivas > 0) {
+            atualizarAviso();
+            return;
+        }
+
+        window.clearTimeout(timerExibir);
+        timerOcultar = window.setTimeout(() => {
+            aviso.classList.remove("is-visible");
+            aviso.setAttribute("aria-hidden", "true");
+        }, 400);
+    }
+
+    const fetchOriginal = window.fetch;
+    window.fetch = function(input, init) {
+        const metodo = String(
+            (init && init.method) ||
+            (input && typeof input === "object" && input.method) ||
+            "GET"
+        ).toUpperCase();
+        const url = String(
+            (input && typeof input === "object" && input.url) ||
+            input ||
+            ""
+        );
+
+        if (
+            ["HEAD", "OPTIONS"].includes(metodo) ||
+            url.includes("/api/dashboard/status")
+        ) {
+            return fetchOriginal.apply(this, arguments);
+        }
+
+        iniciarTarefa();
+        try {
+            return fetchOriginal.apply(this, arguments).finally(concluirTarefa);
+        } catch (erro) {
+            concluirTarefa();
+            throw erro;
+        }
+    };
+
+    document.addEventListener("submit", event => {
+        const formulario = event.target;
+        if (!(formulario instanceof HTMLFormElement)) return;
+        if (formulario.method.toUpperCase() === "GET") return;
+        if (formulario.target && formulario.target !== "_self") return;
+        if (event.defaultPrevented) return;
+
+        enviosFormularioNavegando += 1;
+        iniciarTarefa();
+        window.setTimeout(() => {
+            if (!event.defaultPrevented) return;
+            enviosFormularioNavegando = Math.max(0, enviosFormularioNavegando - 1);
+            concluirTarefa();
+        }, 0);
+    });
+
+    window.addEventListener("beforeunload", event => {
+        if (tarefasAtivas === 0 || enviosFormularioNavegando > 0) return;
+        event.preventDefault();
+        event.returnValue = " ";
+    });
+})();
+</script>
 
 </body>
 

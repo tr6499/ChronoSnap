@@ -1,5 +1,18 @@
 # Histórico de versões
 
+## 1.0.15 — 01/12/2026
+
+### Melhorado
+
+- Indicador flutuante com animação durante operações em andamento e confirmação
+  ao tentar sair da tela antes de uma solicitação assíncrona terminar.
+- Botões de ação padronizados em azul com borda fina.
+
+### Corrigido
+
+- Espelho de ponto omite registros repetidos com o mesmo NSR, tipo, instante e
+  identificador, mesmo quando o CRC diverge.
+
 ## 1.0.14 — 01/12/2026
 
 ### Adicionado
@@ -9,8 +22,8 @@
 ### Corrigido
 
 - Edição de funcionário deixa de reenviar biometrias já existentes aos relógios.
-- Matrículas com zeros à esquerda são reconhecidas ao sincronizar funcionários,
-  evitando duplicar o cadastro e as biometrias.
+- Corrigida falha na identificação de matrículas com zeros à esquerda ao
+  sincronizar funcionários, que podia duplicar cadastros e biometrias.
 - CPFs iniciados em zero preservados ao sincronizar com relógios Portaria 671 e
   exibidos sem o zero de preenchimento no espelho de ponto.
 

@@ -210,6 +210,7 @@ class EspelhoAFD:
         marcacoes = []
 
         marcacoes_por_funcionario = defaultdict(list)
+        marcacoes_processadas = set()
 
         # ========================================================
         # SEGUNDA PASSAGEM
@@ -252,6 +253,16 @@ class EspelhoAFD:
 
             if not identificador:
                 continue
+
+            chave_marcacao = (
+                marcacao.get("nsr"),
+                marcacao.get("tipo"),
+                data_marcacao,
+                identificador
+            )
+            if chave_marcacao in marcacoes_processadas:
+                continue
+            marcacoes_processadas.add(chave_marcacao)
 
             marcacoes.append(
                 marcacao

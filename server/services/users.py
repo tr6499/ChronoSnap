@@ -101,6 +101,43 @@ class UsersMixin:
 
         return None
 
+    def get_user_for_sync(
+        self,
+        registration,
+        cpf=None,
+        pis=None,
+        mode=671
+    ):
+        usuario = self.get_user_by_registration(
+            registration,
+            mode=mode
+        )
+        if usuario:
+            return usuario
+
+        if mode == 671 and cpf:
+            cpf_digitos = "".join(
+                caractere
+                for caractere in str(cpf)
+                if caractere.isdigit()
+            )
+            if len(cpf_digitos) == 11:
+                return self.get_user_by_cpf(
+                    cpf_digitos,
+                    mode=mode
+                )
+
+        if mode != 671 and pis:
+            pis_digitos = "".join(
+                caractere
+                for caractere in str(pis)
+                if caractere.isdigit()
+            )
+            if pis_digitos:
+                return self.get_user_by_pis(pis_digitos)
+
+        return None
+
     def get_user_by_code(
         self,
         code
@@ -334,7 +371,8 @@ class UsersMixin:
         rfid=None,
         bars=None,
         admin=False,
-        mode=671
+        mode=671,
+        templates=None
     ):
 
         usuario = {
@@ -342,6 +380,9 @@ class UsersMixin:
             "registration": int(str(matricula).strip()),
             "admin": admin
         }
+
+        if templates:
+            usuario["templates"] = templates
 
         if senha:
             usuario["password"] = senha
@@ -428,8 +469,10 @@ class UsersMixin:
         mode=671
     ):
 
-        usuario_existente = self.get_user_by_registration(
-            matricula,
+        usuario_existente = self.get_user_for_sync(
+            registration=matricula,
+            cpf=cpf,
+            pis=pis,
             mode=mode
         )
 

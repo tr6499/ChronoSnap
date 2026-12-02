@@ -1,5 +1,54 @@
 # Histórico de versões
 
+## 1.0.22 — 02/12/2026
+
+### Corrigido
+
+- Ao sincronizar um funcionário já existente no relógio, envia as biometrias
+  salvas somente quando o equipamento informa que ainda não possui nenhuma.
+  Após o envio, confirma a quantidade no relógio para evitar duplicações e
+  sucesso sem confirmação.
+
+## 1.0.21 — 02/12/2026
+
+### Corrigido
+
+- Ao editar um funcionário ausente no relógio, uma colisão do Code permite que
+  o terminal gere outro valor; o perfil da empresa é atualizado com o Code
+  confirmado no equipamento.
+
+## 1.0.20 — 02/12/2026
+
+### Corrigido
+
+- Antes de cadastrar um funcionário, verifica se o campo Code já está ocupado
+  no relógio. Se o Code foi gerado automaticamente, escolhe outro disponível;
+  se foi informado manualmente, apresenta um erro claro sem enviar um cadastro
+  duplicado.
+
+## 1.0.19 — 02/12/2026
+
+### Corrigido
+
+- Cadastro e sincronização localizam usuários já existentes no relógio pela
+  matrícula ou, como alternativa, pelo CPF/PIS do leiaute. Isso evita tentar
+  adicionar novamente a mesma pessoa quando a matrícula no relógio é diferente.
+
+## 1.0.18 — 02/12/2026
+
+### Corrigido
+
+- Remover um funcionário de uma empresa exclui somente o vínculo e o usuário
+  daquele relógio; o cadastro geral e os vínculos com outras empresas são
+  preservados.
+- A consulta de todas as empresas exibe cada funcionário uma única vez e exige
+  a seleção de uma empresa para atualizar ou remover um vínculo.
+
+### Melhorado
+
+- Números das empresas exibidos em caixas com borda azul; indicadores de status
+  dos funcionários usam formato retangular.
+
 ## 1.0.17 — 01/12/2026
 
 ### Melhorado

@@ -34,11 +34,15 @@ templates = Jinja2Templates(
 router = APIRouter()
 
 
-def _proximo_identificador(campo, loja_id=None):
+def _proximo_identificador(
+    campo,
+    loja_id=None,
+    valores_reservados=()
+):
     db = SessionLocal()
 
     try:
-        valores = []
+        valores = list(valores_reservados)
         modelos = (
             (
                 (FuncionarioLoja, FuncionarioLoja.loja_id == loja_id),
@@ -189,7 +193,8 @@ def sincronizar_funcionario_relogio(
     funcionario,
     loja,
     operacao,
-    enviar_biometrias=True
+    enviar_biometrias=True,
+    codigo_gerado=False
 ):
 
     equipamento = None
@@ -240,8 +245,10 @@ def sincronizar_funcionario_relogio(
 
         equipamento.login_device()
 
-        usuario_existente = equipamento.get_user_by_registration(
-            funcionario.matricula,
+        usuario_existente = equipamento.get_user_for_sync(
+            registration=funcionario.matricula,
+            cpf=funcionario.cpf,
+            pis=funcionario.pis,
             mode=mode
         )
 
@@ -278,12 +285,59 @@ def sincronizar_funcionario_relogio(
         if operacao != "excluir":
             _garantir_identificadores(funcionario, loja.id)
 
+        gerar_codigo_no_relogio = False
+        if (
+            operacao in ("adicionar", "atualizar")
+            and not usuario_existente
+            and funcionario.codigo is not None
+        ):
+            usuarios_relogio = equipamento.load_all_users(mode=mode)
+            codigos_relogio = []
+            for usuario in usuarios_relogio:
+                try:
+                    codigos_relogio.append(
+                        int(str(usuario.get("code")).strip())
+                    )
+                except (TypeError, ValueError):
+                    continue
+
+            codigo_atual = int(str(funcionario.codigo).strip())
+            if codigo_atual in codigos_relogio:
+                if not codigo_gerado and operacao != "atualizar":
+                    raise ValueError(
+                        f"O Code {codigo_atual} já está cadastrado "
+                        "neste relógio. Informe outro código."
+                    )
+                gerar_codigo_no_relogio = True
+
         # ----------------------------------------------------
         # OPERAÇÃO
         # ----------------------------------------------------
 
         if operacao in ("adicionar", "atualizar"):
             if usuario_existente:
+                templates_para_atualizar = None
+                if enviar_biometrias and biometrias:
+                    try:
+                        quantidade_biometrias = int(
+                            usuario_existente.get("templates_count")
+                        )
+                    except (TypeError, ValueError) as erro:
+                        raise ValueError(
+                            "O relógio não informou quantas biometrias "
+                            "possui; envio cancelado para evitar duplicação."
+                        ) from erro
+
+                    if quantidade_biometrias < 0:
+                        raise ValueError(
+                            "O relógio retornou uma quantidade inválida "
+                            "de biometrias; envio cancelado para evitar "
+                            "duplicação."
+                        )
+
+                    if quantidade_biometrias == 0:
+                        templates_para_atualizar = biometrias
+
                 resposta = equipamento.atualizar_usuario(
                     nome=funcionario.nome,
                     matricula=funcionario.matricula,
@@ -293,20 +347,56 @@ def sincronizar_funcionario_relogio(
                     rfid=funcionario.rfid,
                     bars=funcionario.bars,
                     admin=funcionario.administrador,
-                    mode=mode
+                    mode=mode,
+                    templates=templates_para_atualizar
                 )
-                mensagem = (
-                    "Funcionário já existia e foi atualizado no relógio."
-                    if operacao == "adicionar"
-                    else "Funcionário atualizado no relógio."
-                )
+                if templates_para_atualizar:
+                    usuario_atualizado = equipamento.get_user_for_sync(
+                        registration=funcionario.matricula,
+                        cpf=funcionario.cpf,
+                        pis=funcionario.pis,
+                        mode=mode
+                    )
+                    try:
+                        quantidade_confirmada = int(
+                            usuario_atualizado.get("templates_count")
+                        )
+                    except (AttributeError, TypeError, ValueError) as erro:
+                        raise ValueError(
+                            "Não foi possível confirmar no relógio o envio "
+                            "das biometrias."
+                        ) from erro
+
+                    if quantidade_confirmada != len(
+                        templates_para_atualizar
+                    ):
+                        raise ValueError(
+                            "O relógio confirmou "
+                            f"{quantidade_confirmada} de "
+                            f"{len(templates_para_atualizar)} biometrias."
+                        )
+
+                    mensagem = (
+                        "Funcionário atualizado e biometrias ausentes "
+                        "enviadas ao relógio."
+                    )
+                else:
+                    mensagem = (
+                        "Funcionário já existia e foi atualizado no relógio."
+                        if operacao == "adicionar"
+                        else "Funcionário atualizado no relógio."
+                    )
             else:
                 resposta = equipamento.cadastrar_usuario(
                     nome=funcionario.nome,
                     matricula=funcionario.matricula,
                     cpf=funcionario.cpf,
                     pis=funcionario.pis,
-                    codigo=funcionario.codigo,
+                    codigo=(
+                        None
+                        if gerar_codigo_no_relogio
+                        else funcionario.codigo
+                    ),
                     rfid=funcionario.rfid,
                     bars=funcionario.bars,
                     admin=funcionario.administrador,
@@ -314,6 +404,27 @@ def sincronizar_funcionario_relogio(
                     mode=mode
                 )
                 mensagem = "Funcionário cadastrado no relógio."
+                if gerar_codigo_no_relogio:
+                    usuario_cadastrado = equipamento.get_user_for_sync(
+                        registration=funcionario.matricula,
+                        cpf=funcionario.cpf,
+                        pis=funcionario.pis,
+                        mode=mode
+                    )
+                    codigo_relogio = (
+                        usuario_cadastrado.get("code")
+                        if usuario_cadastrado
+                        else None
+                    )
+                    try:
+                        funcionario.codigo = int(
+                            str(codigo_relogio).strip()
+                        )
+                    except (TypeError, ValueError) as erro:
+                        raise ValueError(
+                            "O relógio não retornou o Code gerado "
+                            "para confirmar o cadastro."
+                        ) from erro
 
         elif operacao == "excluir":
 
@@ -424,7 +535,7 @@ async def funcionarios_page(
 
         if loja_id is not None or busca or todas_empresas:
 
-            query = db.query(Funcionario, FuncionarioLoja).join(
+            query = db.query(Funcionario, FuncionarioLoja).outerjoin(
                 FuncionarioLoja,
                 Funcionario.id == FuncionarioLoja.funcionario_id
             )
@@ -483,22 +594,50 @@ async def funcionarios_page(
                 )
                 .all()
             )
-            funcionarios = []
-            for funcionario, relacionamento in registros:
-                perfil = criar_perfil_funcionario(
-                    funcionario,
-                    relacionamento
+            if loja_id is not None:
+                funcionarios = []
+                for funcionario, relacionamento in registros:
+                    if not relacionamento:
+                        continue
+                    perfil = criar_perfil_funcionario(
+                        funcionario,
+                        relacionamento
+                    )
+                    perfil.loja_id = relacionamento.loja_id
+                    loja = lojas_por_id.get(relacionamento.loja_id)
+                    perfil.loja_numero = loja.numero if loja else None
+                    funcionarios.append(perfil)
+                funcionarios.sort(
+                    key=lambda funcionario: (
+                        str(funcionario.nome or "").casefold(),
+                        str(funcionario.matricula or "").casefold()
+                    )
                 )
-                perfil.loja_id = relacionamento.loja_id
-                loja = lojas_por_id.get(relacionamento.loja_id)
-                perfil.loja_numero = loja.numero if loja else None
-                funcionarios.append(perfil)
-            funcionarios.sort(
-                key=lambda funcionario: (
-                    str(funcionario.nome or "").casefold(),
-                    str(funcionario.matricula or "").casefold()
+            else:
+                funcionarios_por_id = {
+                    funcionario.id: funcionario
+                    for funcionario, _ in registros
+                }
+                funcionarios = sorted(
+                    funcionarios_por_id.values(),
+                    key=lambda funcionario: str(
+                        funcionario.nome or ""
+                    ).casefold()
                 )
-            )
+                for funcionario in funcionarios:
+                    funcionario.loja_id = None
+                    funcionario.loja_numero = None
+
+        funcionarios_lojas = {}
+        for funcionario in funcionarios:
+            relacionamentos = db.query(FuncionarioLoja).filter(
+                FuncionarioLoja.funcionario_id == funcionario.id
+            ).all()
+            funcionarios_lojas[funcionario.id] = [
+                lojas_por_id[relacionamento.loja_id]
+                for relacionamento in relacionamentos
+                if relacionamento.loja_id in lojas_por_id
+            ]
 
         return templates.TemplateResponse(
             request=request,
@@ -509,6 +648,7 @@ async def funcionarios_page(
                 "loja_id": loja_id,
                 "todas_empresas": todas_empresas,
                 "busca": busca or "",
+                "funcionarios_lojas": funcionarios_lojas,
                 "total_funcionarios": len(funcionarios),
                 "total_funcionarios_ativos": sum(
                     1 for funcionario in funcionarios
@@ -667,7 +807,11 @@ async def adicionar_funcionario(
                     perfil,
                     loja,
                     "adicionar",
-                    enviar_biometrias=(enviar_biometrias == "true")
+                    enviar_biometrias=(enviar_biometrias == "true"),
+                    codigo_gerado=(
+                        codigo is None
+                        or funcionario.codigo != codigo
+                    )
             )
             salvar_perfil_empresa(relacionamento, perfil)
             resultados.append(resultado)
@@ -1486,12 +1630,11 @@ async def salvar_funcionario(
     "/funcionarios/{funcionario_id}/excluir"
 )
 async def excluir_funcionario(
-    funcionario_id: int
+    funcionario_id: int,
+    loja_id: int | None = None
 ):
 
     db: Session = SessionLocal()
-
-    resultados = []
 
     try:
 
@@ -1510,182 +1653,84 @@ async def excluir_funcionario(
                 detail="Funcionário não encontrado."
             )
 
-        relacionamentos = (
-            db.query(FuncionarioLoja)
-            .filter(
-                FuncionarioLoja.funcionario_id == funcionario.id
-            )
-            .all()
-        )
-
-        if not relacionamentos:
-
-            nome = funcionario.nome
-
-            db.delete(funcionario)
-            db.commit()
-
-            return RedirectResponse(
-                url=f"/funcionarios?sucesso=Funcionário+{nome}+excluído+com+sucesso.",
-                status_code=303
-            )
-
-        for relacionamento in relacionamentos:
-
-            loja = (
-                db.query(Loja)
-                .filter(
-                    Loja.id == relacionamento.loja_id
-                )
-                .first()
-            )
-
-            if not loja:
-                continue
-
-            perfil = criar_perfil_funcionario(
-                funcionario,
-                relacionamento
-            )
-            equipamento = None
-
-            try:
-
-                layout = (
-                    loja.afd_layout or "legado"
-                ).lower().strip()
-
-                if layout in ("671", "portaria671"):
-
-                    mode = 671
-
-                    if not perfil.cpf:
-
-                        raise Exception(
-                            "Funcionário não possui CPF "
-                            "para o modo Portaria 671."
-                        )
-
-                else:
-
-                    mode = 0
-
-                    if not perfil.pis:
-
-                        raise Exception(
-                            "Funcionário não possui PIS "
-                            "para o modo Legado."
-                        )
-
-                equipamento = IDClass(
-                    loja.ip,
-                    username=loja.usuario or "admin",
-                    password=loja.senha or "7070",
-                    timeout=30
-                )
-
-                equipamento.login_device()
-
-                resposta = equipamento.excluir_usuario(
-                    matricula=perfil.matricula,
-                    cpf=perfil.cpf,
-                    pis=perfil.pis,
-                    mode=mode
-                )
-
-                if not resposta.get("success"):
-
-                    raise Exception(
-                        resposta.get(
-                            "mensagem",
-                            "Falha ao excluir funcionário."
-                        )
-                    )
-
-                resultados.append({
-                    "loja_id": loja.id,
-                    "loja": loja.numero,
-                    "nome": loja.nome,
-                    "layout": layout,
-                    "mode": mode,
-                    "success": True,
-                    "mensagem":
-                        "Funcionário excluído do relógio."
-                })
-
-            except Exception as e:
-
-                resultados.append({
-                    "loja_id": loja.id,
-                    "loja": loja.numero,
-                    "nome": loja.nome,
-                    "layout":
-                        loja.afd_layout or "legado",
-                    "success": False,
-                    "mensagem": str(e)
-                })
-
-            finally:
-
-                if equipamento:
-
-                    try:
-                        equipamento.logout()
-                    except Exception:
-                        pass
-
-        # ========================================================
-        # VERIFICAR RESULTADOS
-        # ========================================================
-
-        falhas = [
-            resultado
-            for resultado in resultados
-            if not resultado["success"]
-        ]
-
-        # --------------------------------------------------------
-        # SE HOUVE FALHA
-        # --------------------------------------------------------
-
-        if falhas:
-
-            detalhes = " | ".join(
-                f"Loja {resultado['loja']:02d}: "
-                f"{resultado['mensagem']}"
-                for resultado in falhas
-            )
-
+        if loja_id is None:
             return RedirectResponse(
                 url=(
-                    "/funcionarios"
-                    "?erro=Funcionário+não+foi+excluído+do+sistema."
-                    f"+{detalhes}"
+                    "/funcionarios?erro="
+                    + quote_plus(
+                        "Selecione uma empresa para remover o funcionário."
+                    )
                 ),
                 status_code=303
             )
 
-        # ========================================================
-        # TODOS OS RELÓGIOS FORAM EXCLUÍDOS
-        # ========================================================
+        relacionamento = (
+            db.query(FuncionarioLoja)
+            .filter(
+                FuncionarioLoja.funcionario_id == funcionario.id,
+                FuncionarioLoja.loja_id == loja_id
+            )
+            .first()
+        )
 
-        nome = funcionario.nome
+        if not relacionamento:
+            return RedirectResponse(
+                url=(
+                    f"/funcionarios?loja_id={loja_id}&erro="
+                    + quote_plus(
+                        "Funcionário não está vinculado a esta empresa."
+                    )
+                ),
+                status_code=303
+            )
 
-        db.query(
-            FuncionarioLoja
-        ).filter(
-            FuncionarioLoja.funcionario_id
-            == funcionario.id
-        ).delete()
+        loja = (
+            db.query(Loja)
+            .filter(Loja.id == loja_id)
+            .first()
+        )
+        if not loja:
+            raise HTTPException(
+                status_code=404,
+                detail="Empresa não encontrada."
+            )
 
-        db.delete(funcionario)
+        perfil = criar_perfil_funcionario(
+            funcionario,
+            relacionamento
+        )
+        resultado = sincronizar_funcionario_relogio(
+            perfil,
+            loja,
+            "excluir"
+        )
 
+        if not resultado.get("success"):
+            return RedirectResponse(
+                url=(
+                    f"/funcionarios?loja_id={loja_id}&erro="
+                    + quote_plus(
+                        "Funcionário não foi removido desta empresa. "
+                        + resultado.get(
+                            "mensagem",
+                            "Falha ao excluir do relógio."
+                        )
+                    )
+                ),
+                status_code=303
+            )
+
+        nome = perfil.nome or funcionario.nome
+        db.delete(relacionamento)
         db.commit()
 
         return RedirectResponse(
             url=(
-                "/funcionarios"
-                f"?sucesso=Funcionário+{nome}+excluído+com+sucesso+dos+relógios+e+do+sistema."
+                f"/funcionarios?loja_id={loja_id}&sucesso="
+                + quote_plus(
+                    f"Funcionário {nome} removido desta empresa; "
+                    "o cadastro geral e os outros vínculos foram mantidos."
+                )
             ),
             status_code=303
         )

@@ -2,15 +2,18 @@ import unittest
 import hashlib
 import io
 import json
+import re
 import ssl
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from starlette.requests import Request
 from database import Base
 from models import Funcionario, FuncionarioLoja, Loja
 from services.auditoria import (
@@ -30,6 +33,7 @@ from routes.afd import _omitir_loja_sem_resultados
 from routes.funcionarios import (
     _normalizar_cpf_relogio,
     router as funcionarios_router,
+    sincronizar_funcionario_relogio,
 )
 
 
@@ -140,6 +144,132 @@ class EditarFuncionarioEmpresaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(perfil_sincronizado.nome, "Perfil A atualizado")
         self.assertEqual(perfil_sincronizado.matricula, "102")
         db.close()
+        engine.dispose()
+
+
+class GerenciarFuncionarioEmpresaTests(unittest.IsolatedAsyncioTestCase):
+    def _criar_banco(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(engine)
+        test_session = sessionmaker(bind=engine)
+        db = test_session()
+        loja_a = Loja(numero=1, nome="Empresa A", ip="127.0.0.1")
+        loja_b = Loja(numero=2, nome="Empresa B", ip="127.0.0.2")
+        funcionario = Funcionario(
+            matricula="100",
+            nome="Nome legado",
+            cpf="01234567890",
+            pis="12345678901",
+            ativo=True,
+            administrador=False,
+        )
+        db.add_all([loja_a, loja_b, funcionario])
+        db.flush()
+        db.add_all([
+            FuncionarioLoja(
+                funcionario_id=funcionario.id,
+                loja_id=loja_a.id,
+                nome="Perfil A",
+                matricula="101",
+                ativo=True,
+                administrador=False,
+                perfil_inicializado=True,
+            ),
+            FuncionarioLoja(
+                funcionario_id=funcionario.id,
+                loja_id=loja_b.id,
+                nome="Perfil B",
+                matricula="201",
+                ativo=True,
+                administrador=False,
+                perfil_inicializado=True,
+            ),
+        ])
+        db.commit()
+        ids = (funcionario.id, loja_a.id, loja_b.id)
+        db.close()
+        return engine, test_session, ids
+
+    async def test_exclusao_remove_apenas_vinculo_selecionado(self):
+        engine, test_session, (funcionario_id, loja_a_id, loja_b_id) = (
+            self._criar_banco()
+        )
+        endpoint = next(
+            route.endpoint
+            for route in funcionarios_router.routes
+            if route.path == "/funcionarios/{funcionario_id}/excluir"
+            and "POST" in route.methods
+        )
+
+        with patch(
+            "routes.funcionarios.SessionLocal",
+            test_session,
+        ), patch(
+            "routes.funcionarios.sincronizar_funcionario_relogio",
+            return_value={"success": True},
+        ) as sincronizar:
+            sem_empresa = await endpoint(funcionario_id=funcionario_id)
+            self.assertEqual(sem_empresa.status_code, 303)
+            sincronizar.assert_not_called()
+
+            com_empresa = await endpoint(
+                funcionario_id=funcionario_id,
+                loja_id=loja_a_id,
+            )
+            self.assertEqual(com_empresa.status_code, 303)
+            self.assertIn(f"loja_id={loja_a_id}", com_empresa.headers["location"])
+            sincronizar.assert_called_once()
+
+        db = test_session()
+        self.assertIsNotNone(db.get(Funcionario, funcionario_id))
+        vinculos = db.query(FuncionarioLoja).filter_by(
+            funcionario_id=funcionario_id
+        ).all()
+        self.assertEqual([vinculo.loja_id for vinculo in vinculos], [loja_b_id])
+        db.close()
+        engine.dispose()
+
+    async def test_todas_as_empresas_exibe_funcionario_uma_vez(self):
+        engine, test_session, (funcionario_id, _, _) = self._criar_banco()
+        request = Request({
+            "type": "http",
+            "method": "GET",
+            "path": "/funcionarios",
+            "headers": [],
+            "query_string": b"loja_id=todas",
+        })
+        endpoint = next(
+            route.endpoint
+            for route in funcionarios_router.routes
+            if route.path == "/funcionarios"
+            and "GET" in route.methods
+        )
+
+        with patch(
+            "routes.funcionarios.SessionLocal",
+            test_session,
+        ):
+            response = await endpoint(
+                request=request,
+                loja_id="todas",
+                busca=None,
+            )
+
+        html = response.body.decode("utf-8")
+        self.assertEqual(html.count("Nome legado"), 1)
+        self.assertEqual(
+            html.count(f'href="/funcionarios/{funcionario_id}/editar"'),
+            1,
+        )
+        empresa_chips = re.findall(
+            r'<span class="empresa-chip">\s*(\d+)\s*</span>',
+            html,
+        )
+        self.assertEqual(empresa_chips, ["01", "02"])
         engine.dispose()
 
 
@@ -306,6 +436,28 @@ class AtualizacaoTests(unittest.TestCase):
 
         self.assertIs(encontrado, usuario)
 
+    def test_busca_usuario_671_por_cpf_se_a_matricula_nao_bater(self):
+        equipamento = IDClass("127.0.0.1")
+        usuario = {"registration": 999, "cpf": 12345678901}
+
+        with patch.object(
+            equipamento,
+            "get_user_by_registration",
+            return_value=None,
+        ), patch.object(
+            equipamento,
+            "get_user_by_cpf",
+            return_value=usuario,
+        ) as buscar_cpf:
+            encontrado = equipamento.get_user_for_sync(
+                registration="123",
+                cpf="012.345.678-90",
+                mode=671,
+            )
+
+        self.assertIs(encontrado, usuario)
+        buscar_cpf.assert_called_once_with("01234567890", mode=671)
+
     def test_sincronizar_usuario_nao_reenvia_templates_a_usuario_existente(self):
         equipamento = IDClass("127.0.0.1")
 
@@ -329,19 +481,348 @@ class AtualizacaoTests(unittest.TestCase):
         usuario = atualizar.call_args.kwargs["users"][0]
         self.assertNotIn("templates", usuario)
 
+    def test_atualizar_usuario_inclui_templates_no_payload_quando_solicitado(self):
+        equipamento = IDClass("127.0.0.1")
+        biometrias = [{"finger_id": 0}, {"finger_id": 1}]
+
+        with patch.object(
+            equipamento,
+            "update_users",
+            return_value={"success": True},
+        ) as atualizar:
+            equipamento.atualizar_usuario(
+                nome="Funcionario Teste",
+                matricula="123",
+                pis="21285382597",
+                templates=biometrias,
+                mode=0,
+            )
+
+        usuario = atualizar.call_args.kwargs["users"][0]
+        self.assertEqual(usuario["templates"], biometrias)
+
+    def test_cadastro_671_atualiza_usuario_encontrado_por_cpf(self):
+        funcionario = SimpleNamespace(
+            nome="Funcionario Teste",
+            matricula="123",
+            cpf="01234567890",
+            pis=None,
+            codigo=1,
+            rfid=2,
+            bars="3",
+            administrador=False,
+            biometrias=None,
+        )
+        loja = SimpleNamespace(
+            id=50,
+            numero=50,
+            nome="Empresa 50",
+            afd_layout="671",
+            ip="192.0.2.1",
+            usuario="admin",
+            senha="secret",
+        )
+        usuario_existente = {"registration": 999, "cpf": 1234567890}
+
+        with patch(
+            "routes.funcionarios.IDClass"
+        ) as idclass, patch(
+            "routes.funcionarios._garantir_identificadores"
+        ):
+            equipamento = idclass.return_value
+            equipamento.get_user_for_sync.return_value = usuario_existente
+            equipamento.atualizar_usuario.return_value = {"success": True}
+
+            resultado = sincronizar_funcionario_relogio(
+                funcionario,
+                loja,
+                "adicionar",
+                enviar_biometrias=False,
+            )
+
+        self.assertTrue(resultado["success"])
+        equipamento.atualizar_usuario.assert_called_once()
+        equipamento.cadastrar_usuario.assert_not_called()
+
+    def test_adicao_envia_biometrias_a_usuario_existente_sem_templates(self):
+        biometrias = [{"finger_id": 0}, {"finger_id": 1}]
+        funcionario = SimpleNamespace(
+            nome="Funcionario Teste",
+            matricula="123",
+            cpf=None,
+            pis="21285382597",
+            codigo=1,
+            rfid=2,
+            bars="3",
+            administrador=False,
+            biometrias=json.dumps(biometrias),
+        )
+        loja = SimpleNamespace(
+            id=1,
+            numero=1,
+            nome="Loja 01",
+            afd_layout="legado",
+            ip="192.0.2.1",
+            usuario="admin",
+            senha="7070",
+        )
+
+        with patch(
+            "routes.funcionarios.IDClass"
+        ) as idclass, patch(
+            "routes.funcionarios._garantir_identificadores"
+        ):
+            equipamento = idclass.return_value
+            equipamento.get_user_for_sync.side_effect = [
+                {"registration": "123", "templates_count": 0},
+                {"registration": "123", "templates_count": 2},
+            ]
+            equipamento.atualizar_usuario.return_value = {}
+
+            resultado = sincronizar_funcionario_relogio(
+                funcionario,
+                loja,
+                "adicionar",
+                enviar_biometrias=True,
+            )
+
+        self.assertTrue(resultado["success"])
+        equipamento.atualizar_usuario.assert_called_once()
+        self.assertEqual(
+            equipamento.atualizar_usuario.call_args.kwargs["templates"],
+            biometrias,
+        )
+        equipamento.get_user_for_sync.assert_called()
+        self.assertEqual(equipamento.get_user_for_sync.call_count, 2)
+
+    def test_nao_reenvia_biometrias_que_ja_existam_no_relogio(self):
+        funcionario = SimpleNamespace(
+            nome="Funcionario Teste",
+            matricula="123",
+            cpf=None,
+            pis="21285382597",
+            codigo=1,
+            rfid=2,
+            bars="3",
+            administrador=False,
+            biometrias=json.dumps([{"finger_id": 0}]),
+        )
+        loja = SimpleNamespace(
+            id=1,
+            numero=1,
+            nome="Loja 01",
+            afd_layout="legado",
+            ip="192.0.2.1",
+            usuario="admin",
+            senha="7070",
+        )
+
+        with patch(
+            "routes.funcionarios.IDClass"
+        ) as idclass, patch(
+            "routes.funcionarios._garantir_identificadores"
+        ):
+            equipamento = idclass.return_value
+            equipamento.get_user_for_sync.return_value = {
+                "registration": "123",
+                "templates_count": 2,
+            }
+            equipamento.atualizar_usuario.return_value = {
+                "success": True
+            }
+
+            resultado = sincronizar_funcionario_relogio(
+                funcionario,
+                loja,
+                "adicionar",
+                enviar_biometrias=True,
+            )
+
+        self.assertTrue(resultado["success"])
+        equipamento.atualizar_usuario.assert_called_once()
+        self.assertIsNone(
+            equipamento.atualizar_usuario.call_args.kwargs["templates"]
+        )
+        equipamento.get_user_for_sync.assert_called_once()
+
+    def test_nao_envia_biometrias_se_quantidade_atual_for_desconhecida(self):
+        funcionario = SimpleNamespace(
+            nome="Funcionario Teste",
+            matricula="123",
+            cpf=None,
+            pis="21285382597",
+            codigo=1,
+            rfid=2,
+            bars="3",
+            administrador=False,
+            biometrias=json.dumps([{"finger_id": 0}]),
+        )
+        loja = SimpleNamespace(
+            id=1,
+            numero=1,
+            nome="Loja 01",
+            afd_layout="legado",
+            ip="192.0.2.1",
+            usuario="admin",
+            senha="7070",
+        )
+
+        with patch(
+            "routes.funcionarios.IDClass"
+        ) as idclass, patch(
+            "routes.funcionarios._garantir_identificadores"
+        ):
+            equipamento = idclass.return_value
+            equipamento.get_user_for_sync.return_value = {
+                "registration": "123",
+            }
+
+            resultado = sincronizar_funcionario_relogio(
+                funcionario,
+                loja,
+                "adicionar",
+                enviar_biometrias=True,
+            )
+
+        self.assertFalse(resultado["success"])
+        self.assertIn("evitar duplicação", resultado["mensagem"])
+        equipamento.atualizar_usuario.assert_not_called()
+
+    def test_colisao_code_usa_codigo_gerado_pelo_relogio(self):
+        for operacao, codigo_gerado, codigo_releitura in (
+            ("adicionar", True, 9),
+            ("atualizar", False, 9),
+            ("atualizar", False, None),
+        ):
+            with self.subTest(
+                operacao=operacao,
+                codigo_releitura=codigo_releitura,
+            ):
+                funcionario = SimpleNamespace(
+                    nome="Funcionario Teste",
+                    matricula="123",
+                    cpf="01234567890",
+                    pis=None,
+                    codigo=1,
+                    rfid=2,
+                    bars="3",
+                    administrador=False,
+                    biometrias=None,
+                )
+                loja = SimpleNamespace(
+                    id=50,
+                    numero=50,
+                    nome="Empresa 50",
+                    afd_layout="671",
+                    ip="192.0.2.1",
+                    usuario="admin",
+                    senha="7070",
+                )
+
+                with patch(
+                    "routes.funcionarios.IDClass"
+                ) as idclass, patch(
+                    "routes.funcionarios._garantir_identificadores"
+                ):
+                    equipamento = idclass.return_value
+                    equipamento.get_user_for_sync.side_effect = [
+                        None,
+                        (
+                            {"code": codigo_releitura}
+                            if codigo_releitura is not None
+                            else {"registration": "123"}
+                        ),
+                    ]
+                    equipamento.load_all_users.return_value = [
+                        {"code": 1},
+                        {"code": 8},
+                    ]
+                    equipamento.cadastrar_usuario.return_value = {
+                        "success": True
+                    }
+
+                    resultado = sincronizar_funcionario_relogio(
+                        funcionario,
+                        loja,
+                        operacao,
+                        enviar_biometrias=False,
+                        codigo_gerado=codigo_gerado,
+                    )
+
+                self.assertEqual(
+                    resultado["success"],
+                    codigo_releitura is not None,
+                )
+                self.assertEqual(
+                    funcionario.codigo,
+                    codigo_releitura or 1,
+                )
+                if codigo_releitura is None:
+                    self.assertIn(
+                        "não retornou o Code gerado",
+                        resultado["mensagem"],
+                    )
+                equipamento.cadastrar_usuario.assert_called_once()
+                self.assertIsNone(
+                    equipamento.cadastrar_usuario.call_args.kwargs["codigo"]
+                )
+
+    def test_code_manual_duplicado_retorna_erro_sem_tentar_cadastrar(self):
+        funcionario = SimpleNamespace(
+            nome="Funcionario Teste",
+            matricula="123",
+            cpf="01234567890",
+            pis=None,
+            codigo=1,
+            rfid=2,
+            bars="3",
+            administrador=False,
+            biometrias=None,
+        )
+        loja = SimpleNamespace(
+            id=50,
+            numero=50,
+            nome="Empresa 50",
+            afd_layout="671",
+            ip="192.0.2.1",
+            usuario="admin",
+            senha="7070",
+        )
+
+        with patch(
+            "routes.funcionarios.IDClass"
+        ) as idclass, patch(
+            "routes.funcionarios._garantir_identificadores"
+        ):
+            equipamento = idclass.return_value
+            equipamento.get_user_for_sync.return_value = None
+            equipamento.load_all_users.return_value = [{"code": 1}]
+
+            resultado = sincronizar_funcionario_relogio(
+                funcionario,
+                loja,
+                "adicionar",
+                enviar_biometrias=False,
+                codigo_gerado=False,
+            )
+
+        self.assertFalse(resultado["success"])
+        self.assertIn("Code 1", resultado["mensagem"])
+        equipamento.cadastrar_usuario.assert_not_called()
+
     def test_detecta_release_e_asset_windows(self):
         release = {
-            "tag_name": "chronosnap-v1.0.18",
-            "name": "ChronoSnap 1.0.18",
+            "tag_name": "chronosnap-v1.0.23",
+            "name": "ChronoSnap 1.0.23",
             "body": "Correções e melhorias",
-            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.18",
+            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.23",
             "published_at": "2026-11-05T12:00:00Z",
             "assets": [
                 {
-                    "name": "ChronoSnap-Setup-1.0.18.exe",
+                    "name": "ChronoSnap-Setup-1.0.23.exe",
                     "browser_download_url": (
                         "https://github.com/tr6499/ChronoSnap/releases/download/"
-                        "1.0.18/ChronoSnap-Setup-1.0.18.exe"
+                        "1.0.23/ChronoSnap-Setup-1.0.23.exe"
                     ),
                     "digest": "sha256:" + ("a" * 64),
                     "size": 20,
@@ -359,7 +840,7 @@ class AtualizacaoTests(unittest.TestCase):
         self.assertEqual(contexto.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(contexto.check_hostname)
         self.assertTrue(resultado["atualizacao_disponivel"])
-        self.assertEqual(resultado["versao_disponivel"], "1.0.18")
+        self.assertEqual(resultado["versao_disponivel"], "1.0.23")
         self.assertIsNotNone(resultado["instalador"])
 
     def test_baixa_instalador_e_valida_sha256(self):
@@ -368,7 +849,7 @@ class AtualizacaoTests(unittest.TestCase):
             "instalador": {
                 "url": (
                     "https://github.com/tr6499/ChronoSnap/releases/download/"
-                    "1.0.18/ChronoSnap-Setup-1.0.18.exe"
+                    "1.0.22/ChronoSnap-Setup-1.0.22.exe"
                 ),
                 "sha256": hashlib.sha256(conteudo).hexdigest(),
             }

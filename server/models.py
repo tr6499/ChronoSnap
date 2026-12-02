@@ -257,6 +257,20 @@ class FuncionarioLoja(Base):
         index=True
     )
 
+    nome = Column(String(150), nullable=True)
+    matricula = Column(String(50), nullable=True)
+    ativo = Column(Boolean, nullable=True)
+    administrador = Column(Boolean, nullable=True)
+    codigo = Column(Integer, nullable=True)
+    rfid = Column(Integer, nullable=True)
+    bars = Column(String(100), nullable=True)
+    biometrias = Column(Text, nullable=True)
+    perfil_inicializado = Column(
+        Boolean,
+        nullable=False,
+        default=False
+    )
+
 
 class MarcacaoAFD(Base):
     __tablename__ = "marcacoes_afd"

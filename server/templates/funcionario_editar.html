@@ -82,6 +82,24 @@ Editar Funcionário
         action="/funcionarios/{{ funcionario.id }}/editar"
     >
 
+        <div class="form-group">
+            <label for="empresa-edicao">Empresa deste cadastro</label>
+            <select id="empresa-edicao" name="loja_edicao" required>
+                {% for loja in lojas %}
+                <option
+                    value="{{ loja.id }}"
+                    {% if loja.id == loja_edicao_id %}selected{% endif %}
+                >
+                    {{ "%02d"|format(loja.numero) }} - {{ loja.nome }}
+                </option>
+                {% endfor %}
+            </select>
+            <small>
+                Nome, matrícula e dados operacionais serão alterados somente
+                para esta empresa. CPF e PIS são compartilhados.
+            </small>
+        </div>
+
         <div class="form-grid">
 
             <div class="form-group">
@@ -93,7 +111,7 @@ Editar Funcionário
                 <input
                     type="text"
                     name="matricula"
-                    value="{{ funcionario.matricula }}"
+                    value="{{ perfil_funcionario.matricula }}"
                     required
                 >
 
@@ -109,7 +127,7 @@ Editar Funcionário
                 <input
                     type="text"
                     name="nome"
-                    value="{{ funcionario.nome }}"
+                    value="{{ perfil_funcionario.nome }}"
                     required
                 >
 
@@ -152,7 +170,7 @@ Editar Funcionário
                     id="codigo"
                     name="codigo"
                     min="1"
-                    value="{{ funcionario.codigo or '' }}"
+                    value="{{ perfil_funcionario.codigo or '' }}"
                 >
             </div>
 
@@ -163,7 +181,7 @@ Editar Funcionário
                     id="rfid"
                     name="rfid"
                     min="1"
-                    value="{{ funcionario.rfid or '' }}"
+                    value="{{ perfil_funcionario.rfid or '' }}"
                 >
             </div>
 
@@ -173,7 +191,7 @@ Editar Funcionário
                     type="text"
                     id="bars"
                     name="bars"
-                    value="{{ funcionario.bars or '' }}"
+                    value="{{ perfil_funcionario.bars or '' }}"
                 >
             </div>
 
@@ -188,14 +206,14 @@ Editar Funcionário
 
                     <option
                         value="true"
-                        {% if funcionario.ativo %}selected{% endif %}
+                        {% if perfil_funcionario.ativo %}selected{% endif %}
                     >
                         Ativo
                     </option>
 
                     <option
                         value="false"
-                        {% if not funcionario.ativo %}selected{% endif %}
+                        {% if not perfil_funcionario.ativo %}selected{% endif %}
                     >
                         Inativo
                     </option>
@@ -218,7 +236,7 @@ Editar Funcionário
                         name="administrador"
                         value="true"
                         role="switch"
-                        {% if funcionario.administrador %}checked{% endif %}
+                        {% if perfil_funcionario.administrador %}checked{% endif %}
                     >
                     <span class="admin-switch" aria-hidden="true"></span>
                 </label>
@@ -240,7 +258,7 @@ Editar Funcionário
         </h3>
 
         <p class="page-description">
-            Empresas marcadas mantêm o funcionário no relógio; ao marcar uma nova empresa, ele é cadastrado ou atualizado nela. Desmarcar uma empresa remove o funcionário apenas daquele relógio.
+            As marcações controlam em quais relógios o funcionário permanece cadastrado. Elas não alteram os dados dos outros perfis. A empresa escolhida acima recebe as alterações de nome, matrícula e dados operacionais; CPF e PIS são compartilhados.
         </p>
 
         {% if lojas %}
@@ -341,6 +359,17 @@ if (selecionarTodasLojasEdicao) {
                 && caixasLojasEdicao.every(loja => loja.checked)
             );
         });
+    });
+}
+</script>
+
+<script>
+const empresaEdicao = document.getElementById('empresa-edicao');
+if (empresaEdicao) {
+    empresaEdicao.addEventListener('change', () => {
+        const url = new URL(window.location.href);
+        url.searchParams.set('loja_id', empresaEdicao.value);
+        window.location.assign(url);
     });
 }
 </script>

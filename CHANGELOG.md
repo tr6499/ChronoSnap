@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## 1.0.17 — 01/12/2026
+
+### Melhorado
+
+- Perfis operacionais de funcionários separados por empresa; CPF e PIS
+  permanecem compartilhados entre os vínculos.
+- Edição, listagem, sincronização com relógios e consulta do espelho de ponto
+  passam a usar os dados da empresa selecionada.
+
 ## 1.0.16 — 01/12/2026
 
 ### Corrigido

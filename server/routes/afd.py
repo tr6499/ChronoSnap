@@ -24,6 +24,7 @@ from services.afd_rm import AFDRM
 from services.espelho import EspelhoAFD
 from services.marcacoes import extrair_marcacoes, importar_marcacoes
 from services.auditoria import registrar_auditoria_request
+from services.perfis_funcionarios import criar_perfil_funcionario
 
 from database import SessionLocal
 from models import (
@@ -968,8 +969,14 @@ def preview_afd(
                     )
                     .filter(
                         or_(
-                            Funcionario.matricula.ilike(termo),
-                            Funcionario.nome.ilike(termo),
+                            func.coalesce(
+                                FuncionarioLoja.matricula,
+                                Funcionario.matricula
+                            ).ilike(termo),
+                            func.coalesce(
+                                FuncionarioLoja.nome,
+                                Funcionario.nome
+                            ).ilike(termo),
                             Funcionario.cpf.ilike(termo),
                             Funcionario.pis.ilike(termo),
                             sem_mascara(Funcionario.cpf).ilike(documento_termo),
@@ -1051,7 +1058,7 @@ def preview_afd(
                 funcionarios_por_identificador = {}
 
                 funcionarios_loja = (
-                    db.query(Funcionario)
+                    db.query(Funcionario, FuncionarioLoja)
                     .join(
                         FuncionarioLoja,
                         Funcionario.id
@@ -1086,8 +1093,14 @@ def preview_afd(
 
                     funcionarios_loja = funcionarios_loja.filter(
                         or_(
-                            Funcionario.matricula.ilike(termo),
-                            Funcionario.nome.ilike(termo),
+                            func.coalesce(
+                                FuncionarioLoja.matricula,
+                                Funcionario.matricula
+                            ).ilike(termo),
+                            func.coalesce(
+                                FuncionarioLoja.nome,
+                                Funcionario.nome
+                            ).ilike(termo),
                             Funcionario.cpf.ilike(termo),
                             Funcionario.pis.ilike(termo),
                             sem_mascara(Funcionario.cpf).ilike(documento_termo),
@@ -1103,13 +1116,18 @@ def preview_afd(
                     .replace(" ", "")
                 )
 
-                for funcionario_cadastrado in funcionarios_loja:
+                for funcionario_cadastrado, relacionamento in funcionarios_loja:
+
+                    perfil_cadastrado = criar_perfil_funcionario(
+                        funcionario_cadastrado,
+                        relacionamento
+                    )
 
                     for identificador in (
-                        funcionario_cadastrado.pis,
-                        funcionario_cadastrado.cpf,
-                        funcionario_cadastrado.matricula,
-                        funcionario_cadastrado.identificador_afd,
+                        perfil_cadastrado.pis,
+                        perfil_cadastrado.cpf,
+                        perfil_cadastrado.matricula,
+                        perfil_cadastrado.identificador_afd,
                     ):
 
                         for chave in chaves_identificador(
@@ -1118,10 +1136,10 @@ def preview_afd(
 
                             funcionarios_por_documento[
                                 chave
-                            ] = funcionario_cadastrado.nome
+                            ] = perfil_cadastrado.nome
                             funcionarios_por_identificador[
                                 chave
-                            ] = funcionario_cadastrado
+                            ] = perfil_cadastrado
 
                 # =================================================
                 # RECONSTRÓI O AFD A PARTIR DAS MARCAÇÕES DO BANCO

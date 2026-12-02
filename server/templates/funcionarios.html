@@ -236,7 +236,7 @@ Funcionários
                 </th>
 
                 <th>
-                    Empresas / Relógios
+                    Empresa / Relógio
                 </th>
 
                 <th>
@@ -287,21 +287,10 @@ Funcionários
 
                 <td>
 
-                    {% set lojas_funcionario =
-                        funcionarios_lojas.get(funcionario.id, []) %}
-
-                    {% if lojas_funcionario %}
-
-                        {% for loja in lojas_funcionario %}
-
-                            <span
-                                class="status status-online"
-                                style="margin:2px;"
-                            >
-                                {{ "%02d"|format(loja.numero) }}
-                            </span>
-
-                        {% endfor %}
+                    {% if funcionario.loja_numero is not none %}
+                        <span class="status status-online">
+                            {{ "%02d"|format(funcionario.loja_numero) }}
+                        </span>
 
                     {% else %}
 
@@ -340,7 +329,7 @@ Funcionários
                 <td class="actions-cell">
 
                     <a
-                        href="/funcionarios/{{ funcionario.id }}/editar"
+                        href="/funcionarios/{{ funcionario.id }}/editar?loja_id={{ funcionario.loja_id }}"
                         class="button button-action"
                     >
                         Editar
@@ -349,7 +338,7 @@ Funcionários
 
                     <form
                         method="post"
-                        action="/funcionarios/{{ funcionario.id }}/atualizar-relogios{% if loja_id is not none %}?loja_id={{ loja_id }}{% endif %}"
+                        action="/funcionarios/{{ funcionario.id }}/atualizar-relogios?loja_id={{ funcionario.loja_id }}"
                         style="display:inline"
                         onsubmit="return confirm('Atualizar este funcionário nos relógios selecionados?');"
                     >

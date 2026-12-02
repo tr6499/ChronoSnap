@@ -8,6 +8,11 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from database import Base
+from models import Funcionario, FuncionarioLoja, Loja
 from services.auditoria import (
     converter_para_horario_local,
     descrever_acao_auditoria,
@@ -22,7 +27,120 @@ from services.atualizacoes import (
 from services.espelho import EspelhoAFD
 from services.idclass import IDClass
 from routes.afd import _omitir_loja_sem_resultados
-from routes.funcionarios import _normalizar_cpf_relogio
+from routes.funcionarios import (
+    _normalizar_cpf_relogio,
+    router as funcionarios_router,
+)
+
+
+class EditarFuncionarioEmpresaTests(unittest.IsolatedAsyncioTestCase):
+    async def test_edicao_atualiza_somente_o_perfil_da_empresa_selecionada(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(engine)
+        test_session = sessionmaker(bind=engine)
+        db = test_session()
+        loja_a = Loja(numero=1, nome="Empresa A", ip="127.0.0.1")
+        loja_b = Loja(numero=2, nome="Empresa B", ip="127.0.0.2")
+        funcionario = Funcionario(
+            matricula="100",
+            nome="Nome compartilhado antigo",
+            cpf="01234567890",
+            pis="12345678901",
+            ativo=True,
+            administrador=False,
+        )
+        db.add_all([loja_a, loja_b, funcionario])
+        db.flush()
+        db.add_all([
+            FuncionarioLoja(
+                funcionario_id=funcionario.id,
+                loja_id=loja_a.id,
+                nome="Perfil A",
+                matricula="101",
+                ativo=True,
+                administrador=False,
+                codigo=11,
+                rfid=12,
+                bars="13",
+                perfil_inicializado=True,
+            ),
+            FuncionarioLoja(
+                funcionario_id=funcionario.id,
+                loja_id=loja_b.id,
+                nome="Perfil B",
+                matricula="201",
+                ativo=True,
+                administrador=False,
+                codigo=21,
+                rfid=22,
+                bars="23",
+                perfil_inicializado=True,
+            ),
+        ])
+        db.commit()
+        funcionario_id = funcionario.id
+        loja_a_id = loja_a.id
+        loja_b_id = loja_b.id
+        db.close()
+
+        with patch(
+            "routes.funcionarios.SessionLocal",
+            test_session,
+        ), patch(
+            "routes.funcionarios.sincronizar_funcionario_relogio",
+            return_value={"success": True, "loja": 1, "nome": "Empresa A"},
+        ) as sincronizar:
+            endpoint = next(
+                route.endpoint
+                for route in funcionarios_router.routes
+                if route.path == "/funcionarios/{funcionario_id}/editar"
+                and "POST" in route.methods
+            )
+            await endpoint(
+                funcionario_id=funcionario_id,
+                loja_edicao=loja_a_id,
+                matricula="102",
+                nome="Perfil A atualizado",
+                pis="12345678901",
+                cpf="01234567890",
+                codigo="11",
+                rfid="12",
+                bars="13",
+                ativo="true",
+                administrador="false",
+                enviar_biometrias="true",
+                lojas=[loja_a_id, loja_b_id],
+            )
+
+        db = test_session()
+        funcionario = db.get(Funcionario, funcionario_id)
+        perfil_a = db.query(FuncionarioLoja).filter_by(
+            funcionario_id=funcionario_id,
+            loja_id=loja_a_id,
+        ).one()
+        perfil_b = db.query(FuncionarioLoja).filter_by(
+            funcionario_id=funcionario_id,
+            loja_id=loja_b_id,
+        ).one()
+
+        self.assertEqual(perfil_a.nome, "Perfil A atualizado")
+        self.assertEqual(perfil_a.matricula, "102")
+        self.assertEqual(perfil_b.nome, "Perfil B")
+        self.assertEqual(perfil_b.matricula, "201")
+        self.assertEqual(funcionario.nome, "Nome compartilhado antigo")
+        self.assertEqual(funcionario.matricula, "100")
+        self.assertEqual(funcionario.cpf, "01234567890")
+        self.assertEqual(funcionario.pis, "12345678901")
+        sincronizar.assert_called_once()
+        perfil_sincronizado = sincronizar.call_args.args[0]
+        self.assertEqual(perfil_sincronizado.nome, "Perfil A atualizado")
+        self.assertEqual(perfil_sincronizado.matricula, "102")
+        db.close()
+        engine.dispose()
 
 
 class AuditoriaHorarioTests(unittest.TestCase):
@@ -213,17 +331,17 @@ class AtualizacaoTests(unittest.TestCase):
 
     def test_detecta_release_e_asset_windows(self):
         release = {
-            "tag_name": "chronosnap-v1.0.17",
-            "name": "ChronoSnap 1.0.17",
+            "tag_name": "chronosnap-v1.0.18",
+            "name": "ChronoSnap 1.0.18",
             "body": "Correções e melhorias",
-            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.17",
+            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.18",
             "published_at": "2026-11-05T12:00:00Z",
             "assets": [
                 {
-                    "name": "ChronoSnap-Setup-1.0.17.exe",
+                    "name": "ChronoSnap-Setup-1.0.18.exe",
                     "browser_download_url": (
                         "https://github.com/tr6499/ChronoSnap/releases/download/"
-                        "1.0.17/ChronoSnap-Setup-1.0.17.exe"
+                        "1.0.18/ChronoSnap-Setup-1.0.18.exe"
                     ),
                     "digest": "sha256:" + ("a" * 64),
                     "size": 20,
@@ -241,7 +359,7 @@ class AtualizacaoTests(unittest.TestCase):
         self.assertEqual(contexto.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(contexto.check_hostname)
         self.assertTrue(resultado["atualizacao_disponivel"])
-        self.assertEqual(resultado["versao_disponivel"], "1.0.17")
+        self.assertEqual(resultado["versao_disponivel"], "1.0.18")
         self.assertIsNotNone(resultado["instalador"])
 
     def test_baixa_instalador_e_valida_sha256(self):
@@ -250,7 +368,7 @@ class AtualizacaoTests(unittest.TestCase):
             "instalador": {
                 "url": (
                     "https://github.com/tr6499/ChronoSnap/releases/download/"
-                    "1.0.17/ChronoSnap-Setup-1.0.17.exe"
+                    "1.0.18/ChronoSnap-Setup-1.0.18.exe"
                 ),
                 "sha256": hashlib.sha256(conteudo).hexdigest(),
             }

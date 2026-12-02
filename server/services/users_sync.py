@@ -8,6 +8,11 @@ from models import (
     UsuarioRelogio
 )
 from services.idclass import IDClass
+from services.perfis_funcionarios import (
+    criar_perfil_funcionario,
+    inicializar_perfil_empresa,
+    salvar_perfil_empresa,
+)
 
 
 def sincronizar_usuarios(loja_id):
@@ -116,37 +121,38 @@ def sincronizar_usuarios(loja_id):
                     else None
                 )
 
-            funcionario = db.query(
-                Funcionario
+            relacionamento = db.query(
+                FuncionarioLoja
+            ).join(
+                Funcionario,
+                Funcionario.id == FuncionarioLoja.funcionario_id
             ).filter(
-                Funcionario.matricula == numero_cracha
+                FuncionarioLoja.loja_id == loja.id,
+                FuncionarioLoja.matricula == numero_cracha
             ).first()
 
+            funcionario = (
+                db.query(Funcionario)
+                .filter(Funcionario.id == relacionamento.funcionario_id)
+                .first()
+                if relacionamento
+                else None
+            )
+            if funcionario is None and (cpf or pis):
+                identidade = (
+                    Funcionario.cpf == cpf
+                    if cpf
+                    else Funcionario.pis == pis
+                )
+                funcionario = db.query(Funcionario).filter(
+                    identidade
+                ).first()
             if funcionario:
-
-                if nome:
-                    funcionario.nome = nome
-
                 if pis:
                     funcionario.pis = pis
 
                 if cpf:
                     funcionario.cpf = cpf
-
-                funcionario.administrador = administrador
-
-                for atributo, chave in (
-                    ("codigo", "code"),
-                    ("rfid", "rfid"),
-                    ("bars", "bars"),
-                ):
-                    valor = usuario.get(chave)
-                    if valor is not None:
-                        setattr(funcionario, atributo, valor)
-
-                funcionario.biometrias = json.dumps(
-                    biometrias
-                ) if biometrias else funcionario.biometrias
 
                 funcionarios_atualizados += 1
 
@@ -173,21 +179,44 @@ def sincronizar_usuarios(loja_id):
                 db.flush()
                 funcionarios_criados += 1
 
-            relacionamento = db.query(
-                FuncionarioLoja
-            ).filter(
-                FuncionarioLoja.funcionario_id
-                == funcionario.id,
-                FuncionarioLoja.loja_id == loja.id
-            ).first()
+            if not relacionamento:
+                relacionamento = db.query(
+                    FuncionarioLoja
+                ).filter(
+                    FuncionarioLoja.funcionario_id == funcionario.id,
+                    FuncionarioLoja.loja_id == loja.id
+                ).first()
 
             if not relacionamento:
-                db.add(
-                    FuncionarioLoja(
-                        funcionario_id=funcionario.id,
-                        loja_id=loja.id
-                    )
+                relacionamento = FuncionarioLoja(
+                    funcionario_id=funcionario.id,
+                    loja_id=loja.id
                 )
+                inicializar_perfil_empresa(
+                    relacionamento,
+                    funcionario
+                )
+                db.add(relacionamento)
+
+            perfil = criar_perfil_funcionario(
+                funcionario,
+                relacionamento
+            )
+            if nome:
+                perfil.nome = nome
+            perfil.matricula = numero_cracha
+            perfil.administrador = administrador
+            for atributo, chave in (
+                ("codigo", "code"),
+                ("rfid", "rfid"),
+                ("bars", "bars"),
+            ):
+                valor = usuario.get(chave)
+                if valor is not None:
+                    setattr(perfil, atributo, valor)
+            if biometrias:
+                perfil.biometrias = json.dumps(biometrias)
+            salvar_perfil_empresa(relacionamento, perfil)
 
             # ------------------------------------------------
             # PROCURAR USUÁRIO JÁ EXISTENTE

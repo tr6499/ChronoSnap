@@ -13,6 +13,7 @@ import models
 from models_usuarios import UsuarioSistema, ConfiguracaoSistema
 from services.auditoria import garantir_configuracao_retencao, limpar_logs_auditoria
 from services.atualizacoes import VERSAO_ATUAL
+from services.perfis_funcionarios import inicializar_perfil_empresa
 
 from routes.afd import router as afd_router, executar_agendador_automacoes, _carregar_automacoes
 from routes.users import router as users_router
@@ -263,6 +264,50 @@ for nome_coluna, definicao in (
                     f"ADD COLUMN {nome_coluna} {definicao}"
                 )
             )
+
+colunas_funcionarios_lojas = {
+    coluna["name"]
+    for coluna in inspect(engine).get_columns("funcionarios_lojas")
+}
+valor_booleano_falso = (
+    "FALSE" if engine.dialect.name == "postgresql" else "0"
+)
+for nome_coluna, definicao in (
+    ("nome", "VARCHAR(150)"),
+    ("matricula", "VARCHAR(50)"),
+    ("ativo", "BOOLEAN"),
+    ("administrador", "BOOLEAN"),
+    ("codigo", "INTEGER"),
+    ("rfid", "INTEGER"),
+    ("bars", "VARCHAR(100)"),
+    ("biometrias", "TEXT"),
+    (
+        "perfil_inicializado",
+        f"BOOLEAN NOT NULL DEFAULT {valor_booleano_falso}",
+    ),
+):
+    if nome_coluna not in colunas_funcionarios_lojas:
+        with engine.begin() as conexao:
+            conexao.execute(
+                text(
+                    "ALTER TABLE funcionarios_lojas "
+                    f"ADD COLUMN {nome_coluna} {definicao}"
+                )
+            )
+
+db = SessionLocal()
+try:
+    for relacionamento in db.query(models.FuncionarioLoja).all():
+        if relacionamento.perfil_inicializado:
+            continue
+        funcionario = db.query(models.Funcionario).filter(
+            models.Funcionario.id == relacionamento.funcionario_id
+        ).first()
+        if funcionario:
+            inicializar_perfil_empresa(relacionamento, funcionario)
+    db.commit()
+finally:
+    db.close()
 
 colunas_lojas = {
     coluna["name"]

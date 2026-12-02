@@ -18,6 +18,11 @@ from models import (
 )
 
 from services.idclass import IDClass
+from services.perfis_funcionarios import (
+    criar_perfil_funcionario,
+    inicializar_perfil_empresa,
+    salvar_perfil_empresa,
+)
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -29,16 +34,30 @@ templates = Jinja2Templates(
 router = APIRouter()
 
 
-def _proximo_identificador(campo):
+def _proximo_identificador(campo, loja_id=None):
     db = SessionLocal()
 
     try:
         valores = []
-        for modelo in (Funcionario, UsuarioRelogio):
+        modelos = (
+            (
+                (FuncionarioLoja, FuncionarioLoja.loja_id == loja_id),
+                (UsuarioRelogio, UsuarioRelogio.loja_id == loja_id),
+            )
+            if loja_id is not None
+            else (
+                (Funcionario, None),
+                (UsuarioRelogio, None),
+            )
+        )
+        for modelo, filtro in modelos:
             coluna = getattr(modelo, campo)
+            consulta = db.query(coluna)
+            if filtro is not None:
+                consulta = consulta.filter(filtro)
             valores.extend(
                 valor
-                for (valor,) in db.query(coluna).all()
+                for (valor,) in consulta.all()
                 if valor is not None
             )
 
@@ -59,59 +78,79 @@ def _proximo_identificador(campo):
         db.close()
 
 
-def _garantir_identificadores(funcionario):
+def _garantir_identificadores(funcionario, loja_id=None):
     if (
         funcionario.codigo is None
         or not _identificador_disponivel(
             funcionario,
             "codigo",
-            funcionario.codigo
+            funcionario.codigo,
+            loja_id
         )
     ):
         funcionario.codigo = None
-        funcionario.codigo = _proximo_identificador("codigo")
+        funcionario.codigo = _proximo_identificador("codigo", loja_id)
 
     if (
         funcionario.rfid is None
         or not _identificador_disponivel(
             funcionario,
             "rfid",
-            funcionario.rfid
+            funcionario.rfid,
+            loja_id
         )
     ):
         funcionario.rfid = None
-        funcionario.rfid = _proximo_identificador("rfid")
+        funcionario.rfid = _proximo_identificador("rfid", loja_id)
 
     if (
         not funcionario.bars
         or not _identificador_disponivel(
             funcionario,
             "bars",
-            funcionario.bars
+            funcionario.bars,
+            loja_id
         )
     ):
         funcionario.bars = None
         funcionario.bars = str(
-            _proximo_identificador("bars")
+            _proximo_identificador("bars", loja_id)
         )
 
 
-def _identificador_disponivel(funcionario, campo, valor):
+def _identificador_disponivel(
+    funcionario,
+    campo,
+    valor,
+    loja_id=None
+):
     db = SessionLocal()
 
     try:
-        funcionario_existente = db.query(Funcionario).filter(
-            getattr(Funcionario, campo) == valor,
-            Funcionario.id != funcionario.id
-        ).first()
+        if loja_id is not None:
+            funcionario_existente = db.query(FuncionarioLoja).filter(
+                FuncionarioLoja.loja_id == loja_id,
+                getattr(FuncionarioLoja, campo) == valor,
+                FuncionarioLoja.funcionario_id != funcionario.id
+            ).first()
+        else:
+            funcionario_existente = db.query(Funcionario).filter(
+                getattr(Funcionario, campo) == valor,
+                Funcionario.id != funcionario.id
+            ).first()
 
         if funcionario_existente:
             return False
 
-        usuario_existente = db.query(UsuarioRelogio).filter(
+        usuario_existente_query = db.query(UsuarioRelogio).filter(
             getattr(UsuarioRelogio, campo) == valor,
             UsuarioRelogio.numero_cracha != str(funcionario.matricula)
-        ).first()
+        )
+        if loja_id is not None:
+            usuario_existente_query = usuario_existente_query.filter(
+                UsuarioRelogio.loja_id == loja_id
+            )
+        usuario_existente = usuario_existente_query.first()
 
         return usuario_existente is None
     finally:
@@ -230,13 +269,14 @@ def sincronizar_funcionario_relogio(
                     and _identificador_disponivel(
                         funcionario,
                         atributo,
-                        valor
+                        valor,
+                        loja.id
                     )
                 ):
                     setattr(funcionario, atributo, valor)
 
         if operacao != "excluir":
-            _garantir_identificadores(funcionario)
+            _garantir_identificadores(funcionario, loja.id)
 
         # ----------------------------------------------------
         # OPERAÇÃO
@@ -371,6 +411,10 @@ async def funcionarios_page(
             .order_by(Loja.numero)
             .all()
         )
+        lojas_por_id = {
+            loja.id: loja
+            for loja in lojas
+        }
 
         funcionarios = []
         busca = (busca or "").strip()
@@ -380,15 +424,9 @@ async def funcionarios_page(
 
         if loja_id is not None or busca or todas_empresas:
 
-            query = db.query(Funcionario)
-
-            query = (
-                query
-                .join(
-                    FuncionarioLoja,
-                    Funcionario.id ==
-                    FuncionarioLoja.funcionario_id
-                )
+            query = db.query(Funcionario, FuncionarioLoja).join(
+                FuncionarioLoja,
+                Funcionario.id == FuncionarioLoja.funcionario_id
             )
 
             if loja_id is not None:
@@ -422,8 +460,14 @@ async def funcionarios_page(
                 )
                 query = query.filter(
                     or_(
-                        Funcionario.matricula.ilike(termo),
-                        Funcionario.nome.ilike(termo),
+                        func.coalesce(
+                            FuncionarioLoja.matricula,
+                            Funcionario.matricula
+                        ).ilike(termo),
+                        func.coalesce(
+                            FuncionarioLoja.nome,
+                            Funcionario.nome
+                        ).ilike(termo),
                         Funcionario.cpf.ilike(termo),
                         Funcionario.pis.ilike(termo),
                         cpf_sem_mascara.ilike(documento_termo),
@@ -431,47 +475,30 @@ async def funcionarios_page(
                     )
                 )
 
-            if todas_empresas:
-                query = query.distinct()
-
-            funcionarios = (
+            registros = (
                 query
-                .order_by(Funcionario.nome)
-                .all()
-            )
-
-        funcionarios_lojas = {}
-
-        for funcionario in funcionarios:
-
-            relacionamentos = (
-                db.query(FuncionarioLoja)
-                .filter(
-                    FuncionarioLoja.funcionario_id
-                    == funcionario.id
+                .order_by(
+                    FuncionarioLoja.nome,
+                    FuncionarioLoja.matricula
                 )
                 .all()
             )
-
-            loja_ids = [
-                relacionamento.loja_id
-                for relacionamento in relacionamentos
-            ]
-
-            lojas_funcionario = (
-                db.query(Loja)
-                .filter(
-                    Loja.id.in_(loja_ids)
+            funcionarios = []
+            for funcionario, relacionamento in registros:
+                perfil = criar_perfil_funcionario(
+                    funcionario,
+                    relacionamento
                 )
-                .order_by(Loja.numero)
-                .all()
-                if loja_ids
-                else []
+                perfil.loja_id = relacionamento.loja_id
+                loja = lojas_por_id.get(relacionamento.loja_id)
+                perfil.loja_numero = loja.numero if loja else None
+                funcionarios.append(perfil)
+            funcionarios.sort(
+                key=lambda funcionario: (
+                    str(funcionario.nome or "").casefold(),
+                    str(funcionario.matricula or "").casefold()
+                )
             )
-
-            funcionarios_lojas[
-                funcionario.id
-            ] = lojas_funcionario
 
         return templates.TemplateResponse(
             request=request,
@@ -482,7 +509,6 @@ async def funcionarios_page(
                 "loja_id": loja_id,
                 "todas_empresas": todas_empresas,
                 "busca": busca or "",
-                "funcionarios_lojas": funcionarios_lojas,
                 "total_funcionarios": len(funcionarios),
                 "total_funcionarios_ativos": sum(
                     1 for funcionario in funcionarios
@@ -565,19 +591,38 @@ async def adicionar_funcionario(
         rfid = _inteiro_opcional(rfid, "RFID")
         bars = bars.strip() or None
 
-        existente = (
-            db.query(Funcionario)
+        lojas_selecionadas = (
+            db.query(Loja)
+            .filter(Loja.id.in_(lojas))
+            .all()
+            if lojas
+            else []
+        )
+        duplicado = any(
+            db.query(FuncionarioLoja)
             .filter(
-                Funcionario.matricula == matricula
+                FuncionarioLoja.loja_id == loja.id,
+                FuncionarioLoja.matricula == matricula
             )
             .first()
+            for loja in lojas_selecionadas
         )
+        if not lojas_selecionadas:
+            duplicado = (
+                db.query(Funcionario)
+                .filter(Funcionario.matricula == matricula)
+                .first()
+                is not None
+            )
 
-        if existente:
+        if duplicado:
 
             raise HTTPException(
                 status_code=400,
-                detail="Já existe funcionário com essa matrícula."
+                detail=(
+                    "Já existe funcionário com essa matrícula "
+                    "em uma das empresas selecionadas."
+                )
             )
 
         funcionario = Funcionario(
@@ -600,48 +645,32 @@ async def adicionar_funcionario(
 
         _garantir_identificadores(funcionario)
 
-        for loja_id in lojas:
-
-            loja = (
-                db.query(Loja)
-                .filter(
-                    Loja.id == loja_id
-                )
-                .first()
+        relacionamentos = {}
+        for loja in lojas_selecionadas:
+            relacionamento = FuncionarioLoja(
+                funcionario_id=funcionario.id,
+                loja_id=loja.id
             )
-
-            if loja:
-
-                db.add(
-                    FuncionarioLoja(
-                        funcionario_id=funcionario.id,
-                        loja_id=loja.id
-                    )
-                )
+            inicializar_perfil_empresa(relacionamento, funcionario)
+            db.add(relacionamento)
+            relacionamentos[loja.id] = relacionamento
 
         resultados = []
 
-        for loja_id in lojas:
-
-            loja = (
-                db.query(Loja)
-                .filter(
-                    Loja.id == loja_id
-                )
-                .first()
+        for loja in lojas_selecionadas:
+            relacionamento = relacionamentos[loja.id]
+            perfil = criar_perfil_funcionario(
+                funcionario,
+                relacionamento
             )
-
-            if not loja:
-                continue
-
-            resultados.append(
-                sincronizar_funcionario_relogio(
-                    funcionario,
+            resultado = sincronizar_funcionario_relogio(
+                    perfil,
                     loja,
                     "adicionar",
                     enviar_biometrias=(enviar_biometrias == "true")
-                )
             )
+            salvar_perfil_empresa(relacionamento, perfil)
+            resultados.append(resultado)
 
         falhas = [
             resultado
@@ -700,7 +729,8 @@ async def adicionar_funcionario(
 )
 async def editar_funcionario(
     request: Request,
-    funcionario_id: int
+    funcionario_id: int,
+    loja_id: int | None = None
 ):
 
     db: Session = SessionLocal()
@@ -731,10 +761,38 @@ async def editar_funcionario(
         relacionamentos = (
             db.query(FuncionarioLoja)
             .filter(
-                FuncionarioLoja.funcionario_id
-                == funcionario.id
+                FuncionarioLoja.funcionario_id == funcionario.id
             )
             .all()
+        )
+
+        relacionamentos_por_loja = {
+            relacionamento.loja_id: relacionamento
+            for relacionamento in relacionamentos
+        }
+        if loja_id is None:
+            lojas_relacionadas = [
+                loja
+                for loja in lojas
+                if loja.id in relacionamentos_por_loja
+            ]
+            loja_id = (
+                lojas_relacionadas[0].id
+                if lojas_relacionadas
+                else (lojas[0].id if lojas else None)
+            )
+        elif not any(loja.id == loja_id for loja in lojas):
+            raise HTTPException(
+                status_code=404,
+                detail="Empresa não encontrada."
+            )
+
+        relacionamento_selecionado = relacionamentos_por_loja.get(
+            loja_id
+        )
+        perfil_funcionario = criar_perfil_funcionario(
+            funcionario,
+            relacionamento_selecionado
         )
 
         lojas_selecionadas = {
@@ -751,7 +809,9 @@ async def editar_funcionario(
             name="funcionario_editar.html",
             context={
                 "funcionario": funcionario,
+                "perfil_funcionario": perfil_funcionario,
                 "lojas": lojas,
+                "loja_edicao_id": loja_id,
                 "lojas_selecionadas":
                     lojas_selecionadas,
                 "todas_lojas_selecionadas":
@@ -783,6 +843,7 @@ async def salvar_funcionario(
 
     funcionario_id: int,
 
+    loja_edicao: int = Form(...),
     matricula: str = Form(...),
     nome: str = Form(...),
     pis: str = Form(""),
@@ -826,12 +887,6 @@ async def salvar_funcionario(
         # GUARDAR ESTADO ATUAL
         # ====================================================
 
-        matricula_antiga = funcionario.matricula
-        nome_antigo = funcionario.nome
-        pis_antigo = funcionario.pis
-        cpf_antigo = funcionario.cpf
-        ativo_antigo = funcionario.ativo
-
         relacionamentos_antigos = (
             db.query(FuncionarioLoja)
             .filter(
@@ -840,96 +895,120 @@ async def salvar_funcionario(
             )
             .all()
         )
+        relacionamentos_por_loja = {
+            relacionamento.loja_id: relacionamento
+            for relacionamento in relacionamentos_antigos
+        }
 
         lojas_antigas = {
             relacionamento.loja_id
             for relacionamento in relacionamentos_antigos
         }
-
         lojas_novas = set(lojas)
-
-        # ====================================================
-        # IDENTIFICAR OPERAÇÕES
-        # ====================================================
-
-        lojas_para_atualizar = (
-            lojas_antigas & lojas_novas
-        )
+        lojas_disponiveis = {
+            loja.id
+            for loja in db.query(Loja.id).all()
+        }
+        if loja_edicao not in lojas_disponiveis:
+            raise HTTPException(
+                status_code=400,
+                detail="Empresa selecionada não existe."
+            )
+        if loja_edicao not in lojas_novas:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Mantenha a empresa selecionada marcada "
+                    "na lista de empresas."
+                )
+            )
+        if not lojas_novas.issubset(lojas_disponiveis):
+            raise HTTPException(
+                status_code=400,
+                detail="Uma ou mais empresas selecionadas não existem."
+            )
 
         lojas_para_adicionar = (
             lojas_novas - lojas_antigas
         )
-
         lojas_para_excluir = (
             lojas_antigas - lojas_novas
         )
 
-        # ====================================================
-        # OBJETO COM DADOS NOVOS
-        # ====================================================
-
-        funcionario_novo = Funcionario(
-            id=funcionario.id,
-            matricula=matricula.strip(),
-            nome=nome.strip(),
-            pis=pis.strip() or None,
-            cpf=cpf.strip() or None,
-            codigo=_inteiro_opcional(codigo, "Code"),
-            rfid=_inteiro_opcional(rfid, "RFID"),
-            bars=bars.strip() or None,
-            ativo=(ativo == "true"),
-            administrador=(administrador == "true")
-            ,
-            biometrias=funcionario.biometrias
+        perfis_antigos = {
+            loja_id: criar_perfil_funcionario(
+                funcionario,
+                relacionamento
+            )
+            for loja_id, relacionamento
+            in relacionamentos_por_loja.items()
+        }
+        cpf_novo = cpf.strip() or None
+        pis_novo = pis.strip() or None
+        identificadores_alterados = (
+            funcionario.cpf != cpf_novo
+            or funcionario.pis != pis_novo
         )
 
-        _garantir_identificadores(funcionario_novo)
-
-        # ====================================================
-        # OBJETO COM DADOS ANTIGOS
-        # ====================================================
-
-        funcionario_antigo = Funcionario(
-            id=funcionario.id,
-            matricula=matricula_antiga,
-            nome=nome_antigo,
-            pis=pis_antigo,
-            cpf=cpf_antigo,
-            ativo=ativo_antigo,
-            administrador=funcionario.administrador
+        funcionario.cpf = cpf_novo
+        funcionario.pis = pis_novo
+        perfil_novo = criar_perfil_funcionario(
+            funcionario,
+            relacionamentos_por_loja.get(loja_edicao)
         )
+        perfil_novo.matricula = matricula.strip()
+        perfil_novo.nome = nome.strip()
+        perfil_novo.codigo = _inteiro_opcional(codigo, "Code")
+        perfil_novo.rfid = _inteiro_opcional(rfid, "RFID")
+        perfil_novo.bars = bars.strip() or None
+        perfil_novo.ativo = ativo == "true"
+        perfil_novo.administrador = administrador == "true"
 
-        # ====================================================
-        # 1. ATUALIZAR RELÓGIOS EXISTENTES
-        # ====================================================
-
-        for loja_id in lojas_para_atualizar:
-
-            loja = (
-                db.query(Loja)
-                .filter(
-                    Loja.id == loja_id
+        duplicado = db.query(FuncionarioLoja).filter(
+            FuncionarioLoja.loja_id == loja_edicao,
+            FuncionarioLoja.matricula == perfil_novo.matricula,
+            FuncionarioLoja.funcionario_id != funcionario.id
+        ).first()
+        if duplicado:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Já existe funcionário com essa matrícula "
+                    "na empresa selecionada."
                 )
-                .first()
             )
 
-            if not loja:
-                continue
+        _garantir_identificadores(perfil_novo, loja_edicao)
 
-            resultado = sincronizar_funcionario_relogio(
-                funcionario_novo,
-                loja,
-                "atualizar",
-                enviar_biometrias=(enviar_biometrias == "true")
-            )
-
-            resultados.append(resultado)
-
-        # ====================================================
-        # 2. CADASTRAR NOS NOVOS RELÓGIOS
-        # ====================================================
-
+        relacionamentos = dict(relacionamentos_por_loja)
         for loja_id in lojas_para_adicionar:
+            relacionamento = FuncionarioLoja(
+                funcionario_id=funcionario.id,
+                loja_id=loja_id
+            )
+            inicializar_perfil_empresa(relacionamento, perfil_novo)
+            db.add(relacionamento)
+            relacionamentos[loja_id] = relacionamento
+
+        relacionamento_alvo = relacionamentos.get(loja_edicao)
+        if relacionamento_alvo is None:
+            relacionamento_alvo = FuncionarioLoja(
+                funcionario_id=funcionario.id,
+                loja_id=loja_edicao
+            )
+            db.add(relacionamento_alvo)
+            relacionamentos[loja_edicao] = relacionamento_alvo
+        salvar_perfil_empresa(relacionamento_alvo, perfil_novo)
+
+        lojas_para_atualizar = set()
+        if loja_edicao in lojas_antigas:
+            lojas_para_atualizar.add(loja_edicao)
+        if identificadores_alterados:
+            lojas_para_atualizar.update(
+                lojas_antigas & lojas_novas
+            )
+
+        for loja_id in lojas_para_atualizar | lojas_para_adicionar:
 
             loja = (
                 db.query(Loja)
@@ -942,18 +1021,27 @@ async def salvar_funcionario(
             if not loja:
                 continue
 
+            relacionamento = relacionamentos[loja_id]
+            perfil = (
+                perfil_novo
+                if loja_id == loja_edicao
+                else criar_perfil_funcionario(
+                    funcionario,
+                    relacionamento
+                )
+            )
             resultado = sincronizar_funcionario_relogio(
-                funcionario_novo,
+                perfil,
                 loja,
-                "adicionar",
+                (
+                    "adicionar"
+                    if loja_id in lojas_para_adicionar
+                    else "atualizar"
+                ),
                 enviar_biometrias=(enviar_biometrias == "true")
             )
-
+            salvar_perfil_empresa(relacionamento, perfil)
             resultados.append(resultado)
-
-        # ====================================================
-        # 3. REMOVER DOS RELÓGIOS DESMARCADOS
-        # ====================================================
 
         for loja_id in lojas_para_excluir:
 
@@ -968,66 +1056,29 @@ async def salvar_funcionario(
             if not loja:
                 continue
 
+            perfil_antigo = perfis_antigos[loja_id]
             resultado = sincronizar_funcionario_relogio(
-                funcionario_antigo,
+                perfil_antigo,
                 loja,
                 "excluir"
             )
-
             resultados.append(resultado)
+
+        for loja_id in lojas_para_excluir:
+            relacionamento = relacionamentos_por_loja.get(loja_id)
+            if relacionamento:
+                db.delete(relacionamento)
+
+        if lojas_para_excluir:
+            db.flush()
+
+        db.commit()
 
         falhas = [
             resultado
             for resultado in resultados
             if not resultado["success"]
         ]
-
-        funcionario.matricula = matricula.strip()
-        funcionario.nome = nome.strip()
-        funcionario.pis = pis.strip() or None
-        funcionario.cpf = cpf.strip() or None
-        funcionario.codigo = funcionario_novo.codigo
-        funcionario.rfid = funcionario_novo.rfid
-        funcionario.bars = funcionario_novo.bars
-        funcionario.ativo = ativo == "true"
-        funcionario.administrador = administrador == "true"
-
-        # ====================================================
-        # ATUALIZAR ASSOCIAÇÕES
-        # ====================================================
-
-        db.query(
-            FuncionarioLoja
-        ).filter(
-            FuncionarioLoja.funcionario_id
-            == funcionario.id
-        ).delete()
-
-        for loja_id in lojas_novas:
-
-            loja = (
-                db.query(Loja)
-                .filter(
-                    Loja.id == loja_id
-                )
-                .first()
-            )
-
-            if loja:
-
-                db.add(
-                    FuncionarioLoja(
-                        funcionario_id=funcionario.id,
-                        loja_id=loja.id
-                    )
-                )
-
-        # ====================================================
-        # COMMIT FINAL
-        # ====================================================
-
-        db.commit()
-
         if falhas:
             detalhes = " | ".join(
                 f"Empresa {resultado['loja']:02d} ({resultado['nome']}): "
@@ -1462,8 +1513,7 @@ async def excluir_funcionario(
         relacionamentos = (
             db.query(FuncionarioLoja)
             .filter(
-                FuncionarioLoja.funcionario_id
-                == funcionario.id
+                FuncionarioLoja.funcionario_id == funcionario.id
             )
             .all()
         )
@@ -1493,6 +1543,10 @@ async def excluir_funcionario(
             if not loja:
                 continue
 
+            perfil = criar_perfil_funcionario(
+                funcionario,
+                relacionamento
+            )
             equipamento = None
 
             try:
@@ -1505,7 +1559,7 @@ async def excluir_funcionario(
 
                     mode = 671
 
-                    if not funcionario.cpf:
+                    if not perfil.cpf:
 
                         raise Exception(
                             "Funcionário não possui CPF "
@@ -1516,7 +1570,7 @@ async def excluir_funcionario(
 
                     mode = 0
 
-                    if not funcionario.pis:
+                    if not perfil.pis:
 
                         raise Exception(
                             "Funcionário não possui PIS "
@@ -1533,9 +1587,9 @@ async def excluir_funcionario(
                 equipamento.login_device()
 
                 resposta = equipamento.excluir_usuario(
-                    matricula=funcionario.matricula,
-                    cpf=funcionario.cpf,
-                    pis=funcionario.pis,
+                    matricula=perfil.matricula,
+                    cpf=perfil.cpf,
+                    pis=perfil.pis,
                     mode=mode
                 )
 
@@ -1696,14 +1750,14 @@ async def cadastrar_funcionario_relogios(
         # LOJAS ASSOCIADAS
         # ----------------------------------------------------
 
-        relacionamentos = (
-            db.query(FuncionarioLoja)
-            .filter(
-                FuncionarioLoja.funcionario_id
-                == funcionario.id
-            )
-            .all()
+        relacionamentos_query = db.query(FuncionarioLoja).filter(
+            FuncionarioLoja.funcionario_id == funcionario.id
         )
+        if loja_id is not None:
+            relacionamentos_query = relacionamentos_query.filter(
+                FuncionarioLoja.loja_id == loja_id
+            )
+        relacionamentos = relacionamentos_query.all()
 
         if not relacionamentos:
             mensagem = "Funcionário não possui nenhuma empresa associada."
@@ -1735,6 +1789,10 @@ async def cadastrar_funcionario_relogios(
             if not loja:
                 continue
 
+            perfil = criar_perfil_funcionario(
+                funcionario,
+                relacionamento
+            )
             equipamento = None
 
             try:
@@ -1751,27 +1809,23 @@ async def cadastrar_funcionario_relogios(
 
                     mode = 671
 
-                    if not funcionario.cpf:
+                    if not perfil.cpf:
 
                         raise Exception(
                             "Funcionário não possui CPF "
                             "para o modo Portaria 671."
                         )
 
-                    identificador_chave = "cpf"
-
                 else:
 
                     mode = 0
 
-                    if not funcionario.pis:
+                    if not perfil.pis:
 
                         raise Exception(
                             "Funcionário não possui PIS "
                             "para o modo Legado."
                         )
-
-                    identificador_chave = "pis"
 
                 # =================================================
                 # CONECTAR
@@ -1791,14 +1845,14 @@ async def cadastrar_funcionario_relogios(
                 # =================================================
 
                 resposta = equipamento.cadastrar_usuario(
-                    nome=funcionario.nome,
-                    matricula=funcionario.matricula,
-                    cpf=funcionario.cpf,
-                    pis=funcionario.pis,
-                    admin=funcionario.administrador,
+                    nome=perfil.nome,
+                    matricula=perfil.matricula,
+                    cpf=perfil.cpf,
+                    pis=perfil.pis,
+                    admin=perfil.administrador,
                     templates=(
-                        json.loads(funcionario.biometrias)
-                        if funcionario.biometrias
+                        json.loads(perfil.biometrias)
+                        if perfil.biometrias
                         else None
                     ),
                     mode=mode
@@ -1843,8 +1897,22 @@ async def cadastrar_funcionario_relogios(
                 for resultado in resultados
             ),
             "funcionario_id": funcionario.id,
-            "matricula": funcionario.matricula,
-            "nome": funcionario.nome,
+            "matricula": (
+                criar_perfil_funcionario(
+                    funcionario,
+                    relacionamentos[0]
+                ).matricula
+                if relacionamentos
+                else funcionario.matricula
+            ),
+            "nome": (
+                criar_perfil_funcionario(
+                    funcionario,
+                    relacionamentos[0]
+                ).nome
+                if relacionamentos
+                else funcionario.nome
+            ),
             "resultados": resultados
         }
 
@@ -1893,14 +1961,14 @@ async def atualizar_funcionario_relogios(
         # LOJAS ASSOCIADAS
         # ----------------------------------------------------
 
-        relacionamentos = (
-            db.query(FuncionarioLoja)
-            .filter(
-                FuncionarioLoja.funcionario_id
-                == funcionario.id
-            )
-            .all()
+        relacionamentos_query = db.query(FuncionarioLoja).filter(
+            FuncionarioLoja.funcionario_id == funcionario.id
         )
+        if loja_id is not None:
+            relacionamentos_query = relacionamentos_query.filter(
+                FuncionarioLoja.loja_id == loja_id
+            )
+        relacionamentos = relacionamentos_query.all()
 
         if not relacionamentos:
 
@@ -1929,6 +1997,10 @@ async def atualizar_funcionario_relogios(
             if not loja:
                 continue
 
+            perfil = criar_perfil_funcionario(
+                funcionario,
+                relacionamento
+            )
             equipamento = None
 
             try:
@@ -1945,7 +2017,7 @@ async def atualizar_funcionario_relogios(
 
                     mode = 671
 
-                    if not funcionario.cpf:
+                    if not perfil.cpf:
 
                         raise Exception(
                             "Funcionário não possui CPF "
@@ -1958,7 +2030,7 @@ async def atualizar_funcionario_relogios(
 
                     mode = 0
 
-                    if not funcionario.pis:
+                    if not perfil.pis:
 
                         raise Exception(
                             "Funcionário não possui PIS "
@@ -1981,7 +2053,7 @@ async def atualizar_funcionario_relogios(
                 equipamento.login_device()
 
                 usuario_existente = equipamento.get_user_by_registration(
-                    funcionario.matricula,
+                    perfil.matricula,
                     mode=mode
                 )
 
@@ -1994,8 +2066,10 @@ async def atualizar_funcionario_relogios(
                             funcionario.cpf = _normalizar_cpf_relogio(
                                 identificador_relogio
                             )
+                            perfil.cpf = funcionario.cpf
                         else:
                             funcionario.pis = str(identificador_relogio)
+                            perfil.pis = funcionario.pis
 
                     for atributo, chave in (
                         ("codigo", "code"),
@@ -2007,30 +2081,32 @@ async def atualizar_funcionario_relogios(
                             valor is not None
                             and str(valor).strip()
                             and _identificador_disponivel(
-                                funcionario,
+                                perfil,
                                 atributo,
-                                valor
+                                valor,
+                                loja.id
                             )
                         ):
-                            setattr(funcionario, atributo, valor)
+                            setattr(perfil, atributo, valor)
 
-                _garantir_identificadores(funcionario)
+                _garantir_identificadores(perfil, loja.id)
 
                 # ------------------------------------------------
                 # ATUALIZAR
                 # ------------------------------------------------
 
                 resposta = equipamento.sincronizar_usuario(
-                    nome=funcionario.nome,
-                    matricula=funcionario.matricula,
-                    cpf=funcionario.cpf,
-                    pis=funcionario.pis,
-                    codigo=funcionario.codigo,
-                    rfid=funcionario.rfid,
-                    bars=funcionario.bars,
-                    admin=funcionario.administrador,
+                    nome=perfil.nome,
+                    matricula=perfil.matricula,
+                    cpf=perfil.cpf,
+                    pis=perfil.pis,
+                    codigo=perfil.codigo,
+                    rfid=perfil.rfid,
+                    bars=perfil.bars,
+                    admin=perfil.administrador,
                     mode=mode
                 )
+                salvar_perfil_empresa(relacionamento, perfil)
 
                 resultados.append({
                     "loja_id": loja.id,
@@ -2069,6 +2145,7 @@ async def atualizar_funcionario_relogios(
             resultado["success"]
             for resultado in resultados
         )
+        db.commit()
 
         detalhes = " | ".join(
             f"Empresa {resultado['loja']:02d}: {resultado['mensagem']}"

@@ -499,6 +499,127 @@ def sincronizar_funcionario_relogio(
                 pass
 
 
+def sincronizar_biometrias_funcionario_relogio(
+    funcionario,
+    loja,
+    biometrias
+):
+    equipamento = None
+    try:
+        layout = (loja.afd_layout or "legado").lower().strip()
+        if layout in ("671", "portaria671"):
+            mode = 671
+            identificador_chave = "cpf"
+            identificador = _normalizar_cpf_relogio(funcionario.cpf)
+            if len(identificador) != 11:
+                raise ValueError("CPF inválido para localizar o usuário no relógio.")
+        else:
+            mode = 0
+            identificador_chave = "pis"
+            identificador = "".join(
+                caractere
+                for caractere in str(funcionario.pis or "")
+                if caractere.isdigit()
+            )
+            if not identificador:
+                raise ValueError("PIS inválido para localizar o usuário no relógio.")
+
+        if not isinstance(biometrias, list) or not biometrias:
+            raise ValueError("Nenhuma biometria disponível para envio.")
+
+        equipamento = IDClass(
+            loja.ip,
+            username=loja.usuario or "admin",
+            password=loja.senha or "7070",
+            timeout=30
+        )
+        equipamento.login_device()
+        usuario = equipamento.get_user_for_sync(
+            registration=funcionario.matricula,
+            cpf=funcionario.cpf,
+            pis=funcionario.pis,
+            mode=mode
+        )
+        if not usuario:
+            raise ValueError(
+                "Funcionário não encontrado no relógio; "
+                "biometrias não foram alteradas."
+            )
+
+        try:
+            quantidade_atual = int(usuario.get("templates_count"))
+        except (TypeError, ValueError) as erro:
+            raise ValueError(
+                "O relógio não informou quantas biometrias possui; "
+                "envio cancelado para evitar duplicação."
+            ) from erro
+        if quantidade_atual < 0:
+            raise ValueError("O relógio retornou uma quantidade inválida de biometrias.")
+        if quantidade_atual:
+            return {
+                "success": True,
+                "biometrias_enviadas": False,
+                "loja_id": loja.id,
+                "loja": loja.numero,
+                "nome": loja.nome,
+                "mensagem": (
+                    f"O relógio já possui {quantidade_atual} biometria(s); "
+                    "nenhuma foi alterada."
+                )
+            }
+
+        equipamento.update_users(
+            users=[{
+                identificador_chave: int(identificador),
+                "templates": biometrias
+            }],
+            mode=mode
+        )
+        usuario_atualizado = equipamento.get_user_for_sync(
+            registration=funcionario.matricula,
+            cpf=funcionario.cpf,
+            pis=funcionario.pis,
+            mode=mode
+        )
+        try:
+            quantidade_confirmada = int(
+                usuario_atualizado.get("templates_count")
+            )
+        except (AttributeError, TypeError, ValueError) as erro:
+            raise ValueError(
+                "Não foi possível confirmar no relógio o envio das biometrias."
+            ) from erro
+        if quantidade_confirmada != len(biometrias):
+            raise ValueError(
+                f"O relógio confirmou {quantidade_confirmada} de "
+                f"{len(biometrias)} biometrias."
+            )
+
+        return {
+            "success": True,
+            "biometrias_enviadas": True,
+            "loja_id": loja.id,
+            "loja": loja.numero,
+            "nome": loja.nome,
+            "mensagem": "Biometrias enviadas sem alterar os demais dados."
+        }
+    except Exception as erro:
+        return {
+            "success": False,
+            "biometrias_enviadas": False,
+            "loja_id": loja.id,
+            "loja": loja.numero,
+            "nome": loja.nome,
+            "mensagem": str(erro)
+        }
+    finally:
+        if equipamento:
+            try:
+                equipamento.logout()
+            except Exception:
+                pass
+
+
 # ============================================================
 # LISTAGEM
 # ============================================================
@@ -1124,6 +1245,24 @@ async def salvar_funcionario(
 
         _garantir_identificadores(perfil_novo, loja_edicao)
 
+        perfil_edicao_anterior = perfis_antigos.get(loja_edicao)
+        perfil_edicao_alterado = (
+            perfil_edicao_anterior is None
+            or any(
+                getattr(perfil_edicao_anterior, campo)
+                != getattr(perfil_novo, campo)
+                for campo in (
+                    "nome",
+                    "matricula",
+                    "ativo",
+                    "administrador",
+                    "codigo",
+                    "rfid",
+                    "bars",
+                )
+            )
+        )
+
         relacionamentos = dict(relacionamentos_por_loja)
         for loja_id in lojas_para_adicionar:
             relacionamento = FuncionarioLoja(
@@ -1144,8 +1283,31 @@ async def salvar_funcionario(
             relacionamentos[loja_edicao] = relacionamento_alvo
         salvar_perfil_empresa(relacionamento_alvo, perfil_novo)
 
+        biometrias_para_enviar = []
+        if enviar_biometrias == "true":
+            biometrias_serializadas = (
+                perfil_novo.biometrias or funcionario.biometrias
+            )
+            if biometrias_serializadas:
+                try:
+                    biometrias_para_enviar = json.loads(
+                        biometrias_serializadas
+                    )
+                except (TypeError, ValueError) as erro:
+                    raise ValueError(
+                        "As biometrias salvas do funcionário são inválidas."
+                    ) from erro
+                if not isinstance(biometrias_para_enviar, list):
+                    raise ValueError(
+                        "As biometrias salvas do funcionário têm formato inválido."
+                    )
+                if biometrias_para_enviar and not funcionario.biometrias:
+                    funcionario.biometrias = json.dumps(
+                        biometrias_para_enviar
+                    )
+
         lojas_para_atualizar = set()
-        if loja_edicao in lojas_antigas:
+        if loja_edicao in lojas_antigas and perfil_edicao_alterado:
             lojas_para_atualizar.add(loja_edicao)
         if identificadores_alterados:
             lojas_para_atualizar.update(
@@ -1186,6 +1348,35 @@ async def salvar_funcionario(
             )
             salvar_perfil_empresa(relacionamento, perfil)
             resultados.append(resultado)
+
+        if biometrias_para_enviar:
+            lojas_existentes_marcadas = (
+                lojas_antigas & lojas_novas
+            ) - {loja_edicao}
+            for loja_id in lojas_existentes_marcadas:
+                loja = (
+                    db.query(Loja)
+                    .filter(Loja.id == loja_id)
+                    .first()
+                )
+                if not loja:
+                    continue
+
+                relacionamento = relacionamentos[loja_id]
+                perfil_destino = criar_perfil_funcionario(
+                    funcionario,
+                    relacionamento
+                )
+                resultado = sincronizar_biometrias_funcionario_relogio(
+                    perfil_destino,
+                    loja,
+                    biometrias_para_enviar
+                )
+                if resultado["success"] and resultado["biometrias_enviadas"]:
+                    relacionamento.biometrias = json.dumps(
+                        biometrias_para_enviar
+                    )
+                resultados.append(resultado)
 
         for loja_id in lojas_para_excluir:
 

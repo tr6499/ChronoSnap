@@ -812,17 +812,17 @@ class AtualizacaoTests(unittest.TestCase):
 
     def test_detecta_release_e_asset_windows(self):
         release = {
-            "tag_name": "chronosnap-v1.0.23",
-            "name": "ChronoSnap 1.0.23",
+            "tag_name": "chronosnap-v1.0.24",
+            "name": "ChronoSnap 1.0.24",
             "body": "Correções e melhorias",
-            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.23",
+            "html_url": "https://github.com/tr6499/ChronoSnap/releases/tag/1.0.24",
             "published_at": "2026-11-05T12:00:00Z",
             "assets": [
                 {
-                    "name": "ChronoSnap-Setup-1.0.23.exe",
+                    "name": "ChronoSnap-Setup-1.0.24.exe",
                     "browser_download_url": (
                         "https://github.com/tr6499/ChronoSnap/releases/download/"
-                        "1.0.23/ChronoSnap-Setup-1.0.23.exe"
+                        "1.0.24/ChronoSnap-Setup-1.0.24.exe"
                     ),
                     "digest": "sha256:" + ("a" * 64),
                     "size": 20,
@@ -840,7 +840,7 @@ class AtualizacaoTests(unittest.TestCase):
         self.assertEqual(contexto.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(contexto.check_hostname)
         self.assertTrue(resultado["atualizacao_disponivel"])
-        self.assertEqual(resultado["versao_disponivel"], "1.0.23")
+        self.assertEqual(resultado["versao_disponivel"], "1.0.24")
         self.assertIsNotNone(resultado["instalador"])
 
     def test_baixa_instalador_e_valida_sha256(self):

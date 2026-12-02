@@ -154,6 +154,9 @@ def sincronizar_usuarios(loja_id):
                 if cpf:
                     funcionario.cpf = cpf
 
+                if biometrias and not funcionario.biometrias:
+                    funcionario.biometrias = json.dumps(biometrias)
+
                 funcionarios_atualizados += 1
 
             else:

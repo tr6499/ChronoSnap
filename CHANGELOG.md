@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 1.0.23 — 02/12/2026
+
+### Corrigido
+
+- Sincroniza biometrias recebidas do relógio para o cadastro central quando
+  ainda não existem e envia apenas os templates ausentes aos demais relógios
+  vinculados, preservando os outros dados e evitando duplicações.
+
 ## 1.0.22 — 02/12/2026
 
 ### Corrigido
